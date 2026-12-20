@@ -4,9 +4,9 @@ cd "$(dirname "$0")"
 APP="Sake.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 xcrun swiftc -O -swift-version 5 -parse-as-library \
-    Sources/SakeApp.swift \
+    Sources/*.swift \
     -o "$APP/Contents/MacOS/Sake" \
-    -framework SwiftUI -framework AppKit -framework Combine -framework Carbon
+    -framework SwiftUI -framework AppKit -framework Combine -framework Carbon -framework Charts -framework IOKit
 cp Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true

@@ -1,95 +1,87 @@
 # Sake
 
-A small native macOS launcher for the community macOS VODKA fork. Named after sake, the wine of Japan.
+A native macOS launcher for the [VODKA](https://github.com/mathiash98/vodka-macos) runtime on Apple silicon.
+Sake sets up the runtime, launches your game, reads every play session's log and tunes the settings toward
+the frame rate you want.
 
-## Target machine
+![Play](docs/play.png)
 
-- Apple Silicon (verified on M3 Pro, 36 GB unified memory), macOS 26+
-- CrossArch ARM64 Wine: MetalSharp-Wine 15.0 (bundled GPTK 4.0b4 / D3DMetal 4.0b4)
-- VODKA macOS fork: `mathiash98/vodka-macos` quick-start build
-- Series S profile: 720p internal, 1080p output, 30 FPS cap, Metal 3, frame generation Off by default for stability
+## Install
 
-## Download & play
+1. Download `Sake-0.8.0.dmg` from [Releases](https://github.com/silent9669/sake/releases/latest) and drag
+   **Sake** to **Applications**. A zip is attached too.
+2. First launch only: open Sake, click **Done** when macOS says it cannot verify the app, then go to
+   **System Settings → Privacy & Security → Open Anyway**.
+3. In **Setup**, click **Fetch Dependencies**. Sake downloads the VODKA runtime, MetalSharp Wine and a
+   checksum-verified `d3dcompiler_47.dll`, and installs missing Homebrew tools. Wine is about 1.5 GB.
+4. Choose your own unpacked game folder, click **Run Auto Setup** once, then **Play**.
 
-1. Download `Sake-0.6.1.dmg` from [Releases](https://github.com/silent9669/sake/releases),
-   open it, and drag `Sake.app` to Applications. If you open it straight from the disk image,
-   click **Install to Applications** on the Play screen.
-   First launch only: open `Sake.app`, click **Done** when macOS says it cannot verify the app,
-   then go to **System Settings → Privacy & Security → Open Anyway** and confirm **Open**.
-   `Sake-0.6.1.zip` is also attached if you prefer a zip.
-2. Open Sake. In Settings → Setup & Dependencies, click **Fetch Dependencies**.
-   This downloads the VODKA macOS runtime, MetalSharp-Wine 15.0, `d3dcompiler_47.dll` (checksum verified)
-   and installs missing Homebrew packages (LLVM, LLD, MinGW-w64, Rustup). It can take a while
-   (Wine is about 1.5 GB); progress is shown in the Log tab.
-3. Choose your unpacked Xbox Series 1.0.2.1 game folder in Play → **Choose Game…**
-   (game files are not included and not downloadable).
-4. Click **Auto Setup** once. It builds `vodka.exe` and runs the D3D12 + DXR probe.
-5. Click **Play**.
+Game files are not included. Sake never downloads them.
 
 ## Features
 
-- One-window SwiftUI launcher with Play, Performance, Status, Log and Settings tabs
-- Custom app icon, accent color, System/Light/Dark appearance, text/icon size (Normal, Large, XL, Huge)
-- Presets: Balanced, Max FPS, Fast Launch, FSR 4 and Custom
-- Launch options: output size, frame cap, upscaler, graphics API (Metal 3 default, Metal 4 experimental),
-  frame generation, pipeline workers, VSync, prewarm, thread QoS, frame thread priority, keep awake,
-  performance overlay (Liquid Glass, F9 cycles Off → Simple → Full), keep streamed textures, SDL controllers and stereo audio
-- Performance boost controls: ray tracing, reduced post-processing, texture detail, draw distance,
-  crowd density and traffic density
-- Auto-update: checks GitHub Releases on launch, asks before installing a newer build, verifies the
-  release SHA-256 digest and code signature, and has a manual Check for Updates button in Settings
-- Liquid Glass FPS HUD floats over the game with live FPS, render FPS, frame time, 1% low and graph
-- Fetch Dependencies: one-click download of the runtime, Wine, compiler DLL and toolchain packages
-- Auto Setup: checks the dependency list, builds `vodka.exe` and runs the D3D12 + DXR probe
-- Log tab: Export Logs & Benchmark (zip with report, session log and latest play log) and Benchmark
-- Auto-detects the runtime folder and game folder; both can be picked manually in Settings
-- `./Sake.app/Contents/MacOS/Sake --status` prints a quick readiness report
+**Play**
+- One Play button, a frame-rate goal (20, 30, 40 or 60 FPS) and the controls that matter most:
+  render scale, upscaler, ray tracing and the FPS overlay.
+- Presets: **For This Mac**, Balanced, Max FPS, Fast Launch, FSR 4 and Custom.
+- **For This Mac** reads your chip, GPU cores and memory. Smaller GPUs, such as an M3 Pro, get ray tracing off,
+  a Balanced render scale and 75% draw distance. Larger GPUs keep ray tracing. Every tier keeps Metal 3,
+  frame generation off and full shader prewarm, the most stable combination.
+- A Liquid Glass FPS overlay over the game. **F9** cycles Off, Simple and Full.
+
+**Sessions**
+
+![Sessions](docs/sessions.png)
+
+- Each play log becomes a report after you quit: gameplay FPS, 1% low, stutters, worst hitch, GPU busy time,
+  submission wait, draws per frame and free memory, with an FPS-over-time chart.
+- Sake names the bottleneck (GPU, submission, shader stutter or GPU hang) and suggests the next changes toward
+  your goal. The more FPS you are short of the goal, the more changes it suggests.
+- **Apply** and **Undo** take one click, or turn on **Tune automatically after each session**.
+- Generated frames don't count toward the goal, so frame generation can't hide a slow GPU.
+
+**Graphics and performance**
+
+![Graphics](docs/graphics.png)
+
+- Output size, fullscreen, render scale from Native to Ultra Performance, MetalFX or FSR 4, frame cap, VSync,
+  frame generation, ray tracing, texture detail and memory, draw distance, crowd and traffic density,
+  depth of field and heat haze, and a fix for lights vanishing in screen tiles.
+- Metal 3 or 4, async compute, submit ahead, thread priority, pipeline workers, shader prewarm,
+  skipping geometry that is still compiling, Apple's Metal HUD, controller and audio options.
+- **Game Options** edits the game's own options file, the one F10 changes in game, grouped and searchable.
+
+**Mac app**
+- SwiftUI with SF Symbols. The window sizes itself to your display and every settings page fits one screen.
+- **Game** menu shortcuts: ⌘↩ Play, ⌘. Stop. Settings open with ⌘,.
+- The game runs at the highest scheduling priority and Sake stays out of App Nap while you play.
+- Updates come from GitHub Releases. Sake checks the SHA-256 and code signature before installing.
+- `Sake.app/Contents/MacOS/Sake --status` prints a readiness report.
+
+## Requirements
+
+- Apple silicon with hardware ray tracing (M3 or newer) and macOS 26 or later. 24 GB of memory or more is
+  recommended.
+- Xcode Command Line Tools, Homebrew and Rosetta 2. **Fetch Dependencies** installs the rest.
+- Your own unpacked copy of the game, version 1.0.2.1.
+
+Tested on a MacBook Pro with an M3 Pro (18-core GPU, 36 GB) on macOS 27.
 
 ## Build from source
 
 ```sh
-./build.sh
-open Sake.app
+./build.sh          # builds Sake.app
+./package.sh        # builds dist/Sake-<version>.dmg and .zip
 ```
 
-Requires macOS 26+ and Xcode Command Line Tools. The runtime defaults to
-`~/Sake/Runtime/vodka-macos-crossarch-quick-start` when fetched by the app.
+The runtime goes to `~/Sake/Runtime/vodka-macos-crossarch-quick-start` when fetched by the app.
+Set `SAKE_FORK` to use another checkout.
 
-## Runtime requirements
+## Credits
 
-1. The unpacked Xbox Series 1.0.2.1 build, selectable from the app.
-   Required beside `game_scarlett_master.exe`: `MicrosoftGame.config`, `XboxBvhBuilder.dll`,
-   `amd_fidelityfx_loader_xbox.dll`, `libHttpClient.GDK.dll`, `Bink2Scarlett.dll`, `common.rpf`.
-2. The VODKA macOS fork checkout (`start-macos.sh`, `tools/macos/translator.py`) and
-   `MetalSharp-Wine.app` inside it. Found automatically under the home folder or set `SAKE_FORK`.
-3. Xcode Command Line Tools, Homebrew, Rosetta 2, `llvm`, `lld`, `mingw-w64`, `rustup`,
-   Rust toolchain from `rust-toolchain.toml` with the Windows targets.
-4. Verified `d3dcompiler_47.dll` at `~/.cache/vodka-macos/bin/d3dcompiler_47.dll`.
+- [mathiash98/vodka-macos](https://github.com/mathiash98/vodka-macos): the macOS runtime Sake launches
+- [skuza-oss/vodka](https://github.com/skuza-oss/vodka): the upstream project
+- [MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine) and Apple's Game Porting Toolkit
 
-Auto Setup handles the toolchain items through `start-macos.sh --setup-crossarch`.
-
-## Verified on this Mac
-
-Probe passed:
-
-```
-CPU translator: crossarch (VirtualApple @ 2.50GHz)
-4 KiB write watch passed
-D3D12 device created (FL 12_0)
-DXR tier: 1.1
-D3D12 copy, fence and readback passed
-```
-
-## Alternative
-
-`sahib453/WinMac` is a separate native Metal layer that may offer higher FPS. It needs
-Apple's Game Porting Toolkit `.dmg` from developer.apple.com and about an hour for `./setup.sh`.
-Not installed here.
-
-## Upstream
-
-- `https://github.com/mathiash98/vodka-macos`
-- `https://github.com/metalsharp/MetalSharp-Wine`
-- `https://github.com/skuza-oss/vodka`
-
-This repo contains no game files or proprietary binaries.
+This repository contains no game files, keys or proprietary binaries. Sake is not affiliated with or endorsed
+by any game developer, publisher or platform holder.
