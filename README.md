@@ -7,15 +7,16 @@ A small native macOS launcher for the community macOS VODKA fork. Named after sa
 - Apple Silicon (verified on M3 Pro, 36 GB unified memory), macOS 26+
 - CrossArch ARM64 Wine: MetalSharp-Wine 15.0 (bundled GPTK 4.0b4 / D3DMetal 4.0b4)
 - VODKA macOS fork: `mathiash98/vodka-macos` quick-start build
-- Series S profile: 720p internal, 1080p output, 30 FPS cap, MetalFX 2x frame generation
+- Series S profile: 720p internal, 1080p output, 30 FPS cap, Metal 3, frame generation Off by default for stability
 
 ## Download & play
 
-1. Download `Sake-0.5.3.dmg` from [Releases](https://github.com/silent9669/sake/releases),
-   open it, and drag `Sake.app` to Applications.
+1. Download `Sake-0.6.0.dmg` from [Releases](https://github.com/silent9669/sake/releases),
+   open it, and drag `Sake.app` to Applications. If you open it straight from the disk image,
+   click **Install to Applications** on the Play screen.
    First launch only: open `Sake.app`, click **Done** when macOS says it cannot verify the app,
    then go to **System Settings → Privacy & Security → Open Anyway** and confirm **Open**.
-   `Sake-0.5.3.zip` is also attached if you prefer a zip.
+   `Sake-0.6.0.zip` is also attached if you prefer a zip.
 2. Open Sake. In Settings → Setup & Dependencies, click **Fetch Dependencies**.
    This downloads the VODKA macOS runtime, MetalSharp-Wine 15.0, `d3dcompiler_47.dll` (checksum verified)
    and installs missing Homebrew packages (LLVM, LLD, MinGW-w64, Rustup). It can take a while
@@ -30,8 +31,14 @@ A small native macOS launcher for the community macOS VODKA fork. Named after sa
 - One-window SwiftUI launcher with Play, Performance, Status, Log and Settings tabs
 - Custom app icon, accent color, System/Light/Dark appearance, text/icon size (Normal, Large, XL, Huge)
 - Presets: Balanced, Max FPS, Fast Launch, FSR 4 and Custom
-- Launch options: output size, frame cap, upscaler, pipeline workers, VSync, prewarm, thread QoS,
-  keep awake, perf overlay, keep streamed textures, SDL controllers and stereo audio
+- Launch options: output size, frame cap, upscaler, graphics API (Metal 3 default, Metal 4 experimental),
+  frame generation, pipeline workers, VSync, prewarm, thread QoS, frame thread priority, keep awake,
+  performance HUD (Liquid Glass, Classic F9 or Off), keep streamed textures, SDL controllers and stereo audio
+- Performance boost controls: ray tracing, reduced post-processing, texture detail, draw distance,
+  crowd density and traffic density
+- Auto-update: checks GitHub Releases on launch, asks before installing a newer build, verifies the
+  release SHA-256 digest and code signature, and has a manual Check for Updates button in Settings
+- Liquid Glass FPS HUD floats over the game with live FPS, render FPS, frame time, 1% low and graph
 - Fetch Dependencies: one-click download of the runtime, Wine, compiler DLL and toolchain packages
 - Auto Setup: checks the dependency list, builds `vodka.exe` and runs the D3D12 + DXR probe
 - Log tab: Export Logs & Benchmark (zip with report, session log and latest play log) and Benchmark

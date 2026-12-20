@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Combine
+import CryptoKit
 import Foundation
 
 // MARK: - Paths and checks
@@ -176,10 +177,10 @@ enum Preset: String, CaseIterable, Identifiable {
 
     var summary: String {
         switch self {
-        case .balanced: return "Series S, 720p -> 1080p, VSync, full prewarm, MetalFX 2x, 30 FPS cap."
-        case .performance: return "Series S native 720p, no VSync, 60 FPS cap, selective prewarm. Highest FPS."
-        case .fastStart: return "Series S, 720p -> 1080p, VSync, selective prewarm. Faster launch."
-        case .fsr4: return "Series S, 720p -> 1080p, VSync, FSR 4 Full RG upscaling, full prewarm."
+        case .balanced: return "Series S, 720p -> 1080p, Metal 3, VSync, full prewarm, 30 FPS cap. Stable defaults."
+        case .performance: return "Series S native 720p, Metal 3, ray tracing off, reduced detail and density, 60 FPS cap. Highest FPS."
+        case .fastStart: return "Series S, 720p -> 1080p, Metal 3, VSync, selective prewarm. Faster launch."
+        case .fsr4: return "Series S, 720p -> 1080p, Metal 3, VSync, FSR 4 Full RG upscaling, full prewarm."
         case .custom: return "Manual settings."
         }
     }
@@ -199,6 +200,74 @@ enum FSR4Mode: String, CaseIterable, Identifiable {
     case fullRG = "full-rg"
     case lite = "lite"
     case liteRG = "lite-rg"
+    var id: String { rawValue }
+}
+
+enum FrameGeneration: String, CaseIterable, Identifiable {
+    case off = "off"
+    case x2 = "2x"
+    case x3 = "3x"
+    case x4 = "4x"
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .off: return "Off"
+        case .x2: return "2×"
+        case .x3: return "3×"
+        case .x4: return "4×"
+        }
+    }
+}
+
+enum TextureDetailOption: String, CaseIterable, Identifiable {
+    case standard = ""
+    case level1 = "1 level down"
+    case level2 = "2 levels down"
+    var id: String { rawValue }
+
+    var label: String { self == .standard ? "Default" : rawValue }
+}
+
+enum DrawScaleOption: String, CaseIterable, Identifiable {
+    case standard = ""
+    case p50 = "0.5"
+    case p75 = "0.75"
+    case p100 = "1.0"
+    case p125 = "1.25"
+    var id: String { rawValue }
+
+    var label: String { self == .standard ? "Default" : "\(Int((Double(rawValue) ?? 1) * 100))%" }
+}
+
+enum DensityOption: String, CaseIterable, Identifiable {
+    case standard = ""
+    case p50 = "0.5"
+    case p75 = "0.75"
+    case p100 = "1.0"
+    var id: String { rawValue }
+
+    var label: String { self == .standard ? "Default" : "\(Int((Double(rawValue) ?? 1) * 100))%" }
+}
+
+enum OverlayMode: String, CaseIterable, Identifiable {
+    case glass = "glass"
+    case classic = "classic"
+    case off = "off"
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .glass: return "Liquid Glass"
+        case .classic: return "Classic (F9)"
+        case .off: return "Off"
+        }
+    }
+}
+
+enum GraphicsAPI: String, CaseIterable, Identifiable {
+    case metal3 = "Metal 3"
+    case metal4 = "Metal 4 (Experimental)"
     var id: String { rawValue }
 }
 
@@ -265,6 +334,88 @@ struct ToolCheck: Identifiable {
     let detail: String
 }
 
+// MARK: - FPS stats and runtime launch wrapper
+
+@MainActor
+final class FPSStats: ObservableObject {
+    @Published var presentFPS: Double = 0
+    @Published var renderFPS: Double = 0
+    @Published var generatedFPS: Double = 0
+    @Published var p99Ms: Double = 0
+    @Published var history: [Double] = []
+    @Published var gpuHang = false
+
+    var frameMs: Double { presentFPS > 0 ? 1000 / presentFPS : 0 }
+    var low1Percent: Double { p99Ms > 0 ? 1000 / p99Ms : 0 }
+
+    func reset() {
+        presentFPS = 0
+        renderFPS = 0
+        generatedFPS = 0
+        p99Ms = 0
+        history = []
+        gpuHang = false
+    }
+}
+
+// Patches the runtime translator's SETTINGS in-process so launcher controls reach the game.
+enum RuntimeLauncher {
+    static let script = """
+import importlib.util, json, os, sys
+path = sys.argv[1]
+spec = importlib.util.spec_from_file_location("sake_translator", path)
+mod = importlib.util.module_from_spec(spec)
+sys.path.insert(0, os.path.dirname(path))
+spec.loader.exec_module(mod)
+mod.SETTINGS.update(json.loads(os.environ.get("SAKE_RUNTIME_SETTINGS", "{}")))
+sys.argv = [path] + sys.argv[2:]
+try:
+    mod.main()
+except (OSError, ValueError, mod.subprocess.SubprocessError) as exc:
+    sys.exit(f"VODKA runtime comparison: {exc}")
+"""
+}
+
+func settingsJSON(_ settings: [String: String]) -> String {
+    guard let data = try? JSONSerialization.data(withJSONObject: settings),
+          let text = String(data: data, encoding: .utf8) else { return "{}" }
+    return text
+}
+
+enum SakeVersion {
+    static func parts(_ text: String) -> [Int] {
+        text.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
+            .split(separator: ".")
+            .map { Int($0) ?? 0 }
+    }
+
+    static func isNewer(_ candidate: String, than current: String) -> Bool {
+        let a = parts(candidate)
+        let b = parts(current)
+        for i in 0..<max(a.count, b.count) {
+            let x = i < a.count ? a[i] : 0
+            let y = i < b.count ? b[i] : 0
+            if x != y { return x > y }
+        }
+        return false
+    }
+}
+
+enum SakeUpdate {
+    static func findApp(in folder: URL) -> URL? {
+        guard let e = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil,
+                                                     options: [.skipsHiddenFiles]) else { return nil }
+        var fallback: URL?
+        for case let url as URL in e where url.lastPathComponent == "Sake.app" {
+            if url.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path {
+                return url
+            }
+            if fallback == nil { fallback = url }
+        }
+        return fallback
+    }
+}
+
 // MARK: - Model
 
 @MainActor
@@ -281,7 +432,16 @@ final class LauncherModel: ObservableObject {
     @Published var threadQoS: Bool = true
     @Published var keepAwake: Bool = true
     @Published var frameCap: Int = 30
-    @Published var perfOverlay: Bool = true
+    @Published var frameGeneration: FrameGeneration = .off
+    @Published var textureDetail: TextureDetailOption = .standard
+    @Published var drawScale: DrawScaleOption = .standard
+    @Published var crowdDensity: DensityOption = .standard
+    @Published var trafficDensity: DensityOption = .standard
+    @Published var overlayMode: OverlayMode = .glass { didSet { if oldValue != overlayMode { updateHUDVisibility() } } }
+    @Published var graphicsAPI: GraphicsAPI = .metal3
+    @Published var rayTracing: Bool = true
+    @Published var framePriority: Bool = true
+    @Published var reducedPostFX: Bool = false
     @Published var pipelineWorkers: String = ""
     @Published var streamedTextures: Bool = false
     @Published var sdlController: Bool = false
@@ -305,10 +465,24 @@ final class LauncherModel: ObservableObject {
     @Published var isBusy = false
     @Published var isRunning = false
     @Published var taskLabel = ""
+    @Published var updateStatus = ""
+    @Published var updateAvailable: String?
+    private var pendingUpdateURL: URL?
+    private var pendingUpdateHash: String?
+    private var isUpdating = false
 
+    var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+    }
+
+    let fps = FPSStats()
+    private var hud: FPSHUDController?
+    private var metricsBuffer = ""
     private var process: Process?
     private var autoInput: Pipe?
     private var applyingPreset = false
+
+    var runningFromDiskImage: Bool { Bundle.main.bundlePath.hasPrefix("/Volumes/") }
 
     init() {
         loadSettings()
@@ -317,6 +491,9 @@ final class LauncherModel: ObservableObject {
         if gamePath.isEmpty { autoDetectGame() } else { setGame(gamePath) }
         probePassed = UserDefaults.standard.bool(forKey: "probePassed")
         refreshDependencies()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            self?.checkForUpdates(silent: true)
+        }
     }
 
     var accentColor: Color { accent.color }
@@ -355,7 +532,16 @@ final class LauncherModel: ObservableObject {
         threadQoS = d.object(forKey: "threadQoS") as? Bool ?? true
         keepAwake = d.object(forKey: "keepAwake") as? Bool ?? true
         frameCap = d.object(forKey: "frameCap") as? Int ?? 30
-        perfOverlay = d.object(forKey: "perfOverlay") as? Bool ?? true
+        frameGeneration = d.string(forKey: "frameGeneration").flatMap(FrameGeneration.init(rawValue:)) ?? .off
+        textureDetail = d.string(forKey: "textureDetail").flatMap(TextureDetailOption.init(rawValue:)) ?? .standard
+        drawScale = d.string(forKey: "drawScale").flatMap(DrawScaleOption.init(rawValue:)) ?? .standard
+        crowdDensity = d.string(forKey: "crowdDensity").flatMap(DensityOption.init(rawValue:)) ?? .standard
+        trafficDensity = d.string(forKey: "trafficDensity").flatMap(DensityOption.init(rawValue:)) ?? .standard
+        overlayMode = d.string(forKey: "overlayMode").flatMap(OverlayMode.init(rawValue:)) ?? .glass
+        graphicsAPI = d.string(forKey: "graphicsAPI").flatMap(GraphicsAPI.init(rawValue:)) ?? .metal3
+        rayTracing = d.object(forKey: "rayTracing") as? Bool ?? true
+        framePriority = d.object(forKey: "framePriority") as? Bool ?? true
+        reducedPostFX = d.object(forKey: "reducedPostFX") as? Bool ?? false
         streamedTextures = d.object(forKey: "streamedTextures") as? Bool ?? false
         sdlController = d.object(forKey: "sdlController") as? Bool ?? false
         stereoAudio = d.object(forKey: "stereoAudio") as? Bool ?? false
@@ -381,7 +567,16 @@ final class LauncherModel: ObservableObject {
         d.set(threadQoS, forKey: "threadQoS")
         d.set(keepAwake, forKey: "keepAwake")
         d.set(frameCap, forKey: "frameCap")
-        d.set(perfOverlay, forKey: "perfOverlay")
+        d.set(frameGeneration.rawValue, forKey: "frameGeneration")
+        d.set(textureDetail.rawValue, forKey: "textureDetail")
+        d.set(drawScale.rawValue, forKey: "drawScale")
+        d.set(crowdDensity.rawValue, forKey: "crowdDensity")
+        d.set(trafficDensity.rawValue, forKey: "trafficDensity")
+        d.set(overlayMode.rawValue, forKey: "overlayMode")
+        d.set(graphicsAPI.rawValue, forKey: "graphicsAPI")
+        d.set(rayTracing, forKey: "rayTracing")
+        d.set(framePriority, forKey: "framePriority")
+        d.set(reducedPostFX, forKey: "reducedPostFX")
         d.set(pipelineWorkers, forKey: "pipelineWorkers")
         d.set(streamedTextures, forKey: "streamedTextures")
         d.set(sdlController, forKey: "sdlController")
@@ -395,7 +590,9 @@ final class LauncherModel: ObservableObject {
     func resetSettings() {
         let d = UserDefaults.standard
         for key in ["gamePath", "forkPath", "preset", "output", "vsync", "prewarm", "fsr4", "threadQoS",
-                    "keepAwake", "frameCap", "perfOverlay", "pipelineWorkers", "streamedTextures",
+                    "keepAwake", "frameCap", "perfOverlay", "overlayMode", "frameGeneration", "textureDetail",
+                    "drawScale", "crowdDensity", "trafficDensity", "graphicsAPI", "rayTracing",
+                    "framePriority", "reducedPostFX", "pipelineWorkers", "streamedTextures",
                     "sdlController", "stereoAudio", "uiScale", "accent", "appearance",
                     "backgroundGlow", "probePassed"] {
             d.removeObject(forKey: key)
@@ -421,7 +618,23 @@ final class LauncherModel: ObservableObject {
         case .custom:
             break
         }
+        frameGeneration = .off
+        textureDetail = .standard
+        drawScale = .standard
+        crowdDensity = .standard
+        trafficDensity = .standard
+        graphicsAPI = .metal3
+        rayTracing = true
+        framePriority = true
+        reducedPostFX = false
         threadQoS = true
+        if p == .performance {
+            textureDetail = .level1
+            drawScale = .p75
+            crowdDensity = .p50
+            trafficDensity = .p50
+            rayTracing = false
+        }
         saveSettings()
     }
 
@@ -589,6 +802,286 @@ final class LauncherModel: ObservableObject {
         if !cleaned.hasSuffix("\n") { logText += "\n" }
     }
 
+    private func metricValue(_ line: String, _ key: String) -> Double? {
+        guard let range = line.range(of: key) else { return nil }
+        let tail = line[range.upperBound...].drop { !$0.isNumber && $0 != "." }
+        let number = tail.prefix { $0.isNumber || $0 == "." }
+        return Double(number)
+    }
+
+    private func ingestMetrics(_ text: String) {
+        metricsBuffer += stripANSI(text)
+        var lines = metricsBuffer.components(separatedBy: "\n")
+        metricsBuffer = lines.removeLast()
+        if metricsBuffer.count > 4096 { metricsBuffer = "" }
+        for line in lines {
+            if line.contains("macOS frame rates") {
+                guard let render = metricValue(line, "render_fps="),
+                      let present = metricValue(line, "present_fps="),
+                      let generated = metricValue(line, "generated_fps=") else { continue }
+                fps.renderFPS = render
+                fps.presentFPS = present
+                fps.generatedFPS = generated
+                fps.history.append(present)
+                if fps.history.count > 48 { fps.history.removeFirst(fps.history.count - 48) }
+            } else if line.contains("times between presents") {
+                if let p99 = metricValue(line, "99th") { fps.p99Ms = p99 }
+            } else if line.contains("Caused GPU Hang Error") {
+                fps.gpuHang = true
+            }
+        }
+    }
+
+    func updateHUDVisibility() {
+        let show = isRunning && overlayMode == .glass
+        if show && hud == nil { hud = FPSHUDController(stats: fps) }
+        if show { hud?.show() } else { hud?.hide() }
+    }
+
+    func installToApplications() {
+        let src = Bundle.main.bundleURL
+        let dest = URL(fileURLWithPath: "/Applications/Sake.app")
+        guard src.standardizedFileURL.path != dest.path else { return }
+        do {
+            let fm = FileManager.default
+            if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+            try fm.copyItem(at: src, to: dest)
+            let xattr = Process()
+            xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+            xattr.arguments = ["-dr", "com.apple.quarantine", dest.path]
+            try? xattr.run()
+            xattr.waitUntilExit()
+            appendLog("Installed Sake to /Applications.")
+            NSWorkspace.shared.open(dest)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApp.terminate(nil) }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Could not install to Applications"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+    }
+
+    // MARK: Auto-update
+
+    func checkForUpdates(silent: Bool) {
+        guard !isUpdating else { return }
+        if silent && (isRunning || isBusy) { return }
+        if !silent { updateStatus = "Checking…" }
+        var req = URLRequest(url: URL(string: "https://api.github.com/repos/silent9669/sake/releases/latest")!)
+        req.timeoutInterval = 15
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("Sake/\(appVersion)", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+            var tag = ""
+            var assetURL: URL?
+            var assetHash: String?
+            var failure: String?
+            if let error = error {
+                failure = error.localizedDescription
+            } else if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                failure = "GitHub returned HTTP \(http.statusCode)"
+            } else if let data = data,
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let name = json["tag_name"] as? String {
+                tag = name.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+                let assets = json["assets"] as? [[String: Any]] ?? []
+                let expected = "Sake-\(tag).zip"
+                let zip = assets.first { ($0["name"] as? String) == expected }
+                if let raw = zip?["browser_download_url"] as? String,
+                   let url = URL(string: raw),
+                   url.scheme == "https",
+                   let host = url.host,
+                   host == "github.com" || host == "objects.githubusercontent.com" {
+                    assetURL = url
+                }
+                let digest = zip?["digest"] as? String ?? ""
+                if digest.lowercased().hasPrefix("sha256:") {
+                    let hex = String(digest.dropFirst("sha256:".count))
+                    if hex.count == 64, hex.allSatisfy({ $0.isHexDigit }) { assetHash = hex.lowercased() }
+                }
+            } else {
+                failure = "Unexpected response from GitHub"
+            }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if let failure = failure {
+                    self.updateStatus = "Update check failed: \(failure)"
+                    if !silent { self.appendLog("Update check failed: \(failure)") }
+                    return
+                }
+                guard !tag.isEmpty else { return }
+                if SakeVersion.isNewer(tag, than: self.appVersion) {
+                    guard let assetURL = assetURL, let assetHash = assetHash else {
+                        self.updateAvailable = nil
+                        self.pendingUpdateURL = nil
+                        self.pendingUpdateHash = nil
+                        self.updateStatus = "Update v\(tag) has no verified zip asset"
+                        self.appendLog("Sake v\(tag) found, but no Sake-\(tag).zip with SHA-256 digest is attached.")
+                        return
+                    }
+                    self.updateAvailable = tag
+                    self.pendingUpdateURL = assetURL
+                    self.pendingUpdateHash = assetHash
+                    self.updateStatus = "Update available: v\(tag)"
+                    self.appendLog("Sake v\(tag) is available (running v\(self.appVersion)).")
+                    if silent && !self.runningFromDiskImage && !self.isRunning && !self.isBusy {
+                        self.promptToInstallUpdate(tag: tag)
+                    }
+                } else {
+                    self.updateAvailable = nil
+                    self.pendingUpdateURL = nil
+                    self.pendingUpdateHash = nil
+                    self.updateStatus = "Up to date (v\(self.appVersion))"
+                    if !silent { self.appendLog("Sake is up to date (v\(self.appVersion)).") }
+                }
+            }
+        }.resume()
+    }
+
+    private func promptToInstallUpdate(tag: String) {
+        let alert = NSAlert()
+        alert.messageText = "Sake v\(tag) is available"
+        alert.informativeText = "Download and install the update now? Sake will restart."
+        alert.addButton(withTitle: "Install Update")
+        alert.addButton(withTitle: "Later")
+        if alert.runModal() == .alertFirstButtonReturn {
+            installUpdate()
+        }
+    }
+
+    func installUpdate() {
+        guard let url = pendingUpdateURL, let expectedHash = pendingUpdateHash, !isUpdating, !isRunning, !isBusy else { return }
+        let current = appVersion
+        let expectedBundleID = Bundle.main.bundleIdentifier ?? "com.silent9669.sake"
+        let target = (runningFromDiskImage ? URL(fileURLWithPath: "/Applications/Sake.app") : Bundle.main.bundleURL)
+            .standardizedFileURL
+        guard target.pathExtension == "app" else {
+            updateStatus = "Update failed: not running from Sake.app"
+            return
+        }
+        guard url.scheme == "https", let host = url.host,
+              host == "github.com" || host == "objects.githubusercontent.com" else {
+            updateStatus = "Update failed: untrusted download host"
+            return
+        }
+        isUpdating = true
+        updateStatus = "Downloading update…"
+        let fm = FileManager.default
+        let work = fm.temporaryDirectory.appendingPathComponent("SakeUpdate-\(UUID().uuidString)")
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 60
+        req.setValue("Sake/\(current)", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.downloadTask(with: req) { [weak self] temp, response, error in
+            var failure: String?
+            var newApp: URL?
+            if let error = error {
+                failure = error.localizedDescription
+            } else if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                failure = "Download failed (HTTP \(http.statusCode))"
+            } else if let temp = temp {
+                do {
+                    let files = FileManager.default
+                    let data = try Data(contentsOf: temp)
+                    let actualHash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                    guard actualHash == expectedHash else {
+                        throw NSError(domain: "SakeUpdate", code: -1,
+                                      userInfo: [NSLocalizedDescriptionKey: "Update checksum does not match release asset"])
+                    }
+                    try files.createDirectory(at: work, withIntermediateDirectories: true)
+                    let zip = work.appendingPathComponent("Sake.zip")
+                    try files.moveItem(at: temp, to: zip)
+                    let ditto = Process()
+                    ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+                    ditto.arguments = ["-x", "-k", zip.path, work.path]
+                    try ditto.run()
+                    ditto.waitUntilExit()
+                    guard ditto.terminationStatus == 0 else {
+                        throw NSError(domain: "SakeUpdate", code: Int(ditto.terminationStatus),
+                                      userInfo: [NSLocalizedDescriptionKey: "Could not unpack update archive"])
+                    }
+                    guard let app = SakeUpdate.findApp(in: work) else {
+                        throw NSError(domain: "SakeUpdate", code: -1,
+                                      userInfo: [NSLocalizedDescriptionKey: "Sake.app not found in update archive"])
+                    }
+                    let bundle = Bundle(path: app.path)
+                    let newVersion = bundle?.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+                    guard bundle?.bundleIdentifier == expectedBundleID else {
+                        throw NSError(domain: "SakeUpdate", code: -1,
+                                      userInfo: [NSLocalizedDescriptionKey: "Update bundle identifier does not match"])
+                    }
+                    guard SakeVersion.isNewer(newVersion, than: current) else {
+                        throw NSError(domain: "SakeUpdate", code: -1,
+                                      userInfo: [NSLocalizedDescriptionKey: "Update archive is not newer (v\(newVersion))"])
+                    }
+                    let verify = Process()
+                    verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+                    verify.arguments = ["--verify", "--deep", "--strict", app.path]
+                    verify.standardOutput = FileHandle.nullDevice
+                    verify.standardError = FileHandle.nullDevice
+                    try verify.run()
+                    verify.waitUntilExit()
+                    guard verify.terminationStatus == 0 else {
+                        throw NSError(domain: "SakeUpdate", code: Int(verify.terminationStatus),
+                                      userInfo: [NSLocalizedDescriptionKey: "Update bundle signature is invalid"])
+                    }
+                    newApp = app
+                } catch {
+                    failure = error.localizedDescription
+                }
+            } else {
+                failure = "Download failed"
+            }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if let failure = failure {
+                    self.finishUpdate(error: failure, work: work)
+                    return
+                }
+                guard let app = newApp else { return }
+                self.replaceApp(at: target, with: app, work: work)
+            }
+        }.resume()
+    }
+
+    private func replaceApp(at target: URL, with newApp: URL, work: URL) {
+        updateStatus = "Installing update…"
+        let fm = FileManager.default
+        let backup = work.appendingPathComponent("OldSake.app")
+        do {
+            if fm.fileExists(atPath: target.path) {
+                try fm.moveItem(at: target, to: backup)
+            }
+            do {
+                try fm.moveItem(at: newApp, to: target)
+            } catch {
+                if fm.fileExists(atPath: backup.path) { try? fm.moveItem(at: backup, to: target) }
+                throw error
+            }
+            try? fm.removeItem(at: work)
+            appendLog("Updated Sake to v\(updateAvailable ?? "?") at \(target.path).")
+            let reopen = Process()
+            reopen.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            reopen.arguments = ["-n", target.path]
+            try? reopen.run()
+            reopen.waitUntilExit()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { NSApp.terminate(nil) }
+        } catch {
+            finishUpdate(error: error.localizedDescription, work: work)
+        }
+    }
+
+    private func finishUpdate(error: String, work: URL) {
+        isUpdating = false
+        updateStatus = "Update failed: \(error)"
+        appendLog("Update failed: \(error)")
+        try? FileManager.default.removeItem(at: work)
+        let alert = NSAlert()
+        alert.messageText = "Could not install update"
+        alert.informativeText = error
+        alert.runModal()
+    }
+
     private func run(
         executable: URL,
         arguments: [String],
@@ -625,6 +1118,7 @@ final class LauncherModel: ObservableObject {
             if data.isEmpty { return }
             let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
             DispatchQueue.main.async {
+                self?.ingestMetrics(text)
                 self?.appendLog(text)
             }
         }
@@ -637,12 +1131,14 @@ final class LauncherModel: ObservableObject {
                 self.isBusy = false
                 if markRunning { self.isRunning = false }
                 self.taskLabel = ""
+                self.updateHUDVisibility()
                 self.appendLog("\n[\(label) exited \(finished.terminationStatus)]")
                 completion(finished.terminationStatus)
             }
         }
         taskLabel = label
         if markRunning { isRunning = true } else { isBusy = true }
+        if markRunning { updateHUDVisibility() }
         appendLog("\n$ \(executable.path) \(arguments.joined(separator: " "))")
         do {
             try proc.run()
@@ -857,7 +1353,7 @@ final class LauncherModel: ObservableObject {
     private func startPlayProcess() {
         guard let exe = gameExecutable else { return }
         let translator = paths.fork.appendingPathComponent("tools/macos/translator.py")
-        var args = ["-B", translator.path, "crossarch", "--output", output.rawValue]
+        var args = ["crossarch", "--output", output.rawValue]
         if threadQoS { args.append("--thread-qos") }
         if vsync { args.append("--vsync") }
         if prewarm { args.append("--prewarm") }
@@ -869,13 +1365,32 @@ final class LauncherModel: ObservableObject {
         var env = baseEnvironment()
         env["VODKA_KEEP_AWAKE"] = keepAwake ? "1" : "0"
         env["LARP_FRAME_RATE"] = String(frameCap)
-        env["LARP_PERF_OVERLAY"] = perfOverlay ? "1" : "0"
+        env["LARP_PERF_OVERLAY"] = overlayMode == .classic ? "1" : "0"
         if !pipelineWorkers.isEmpty { env["LARP_PIPELINE_WORKERS"] = pipelineWorkers }
         if streamedTextures { env["LARP_STREAMED_DISCARD"] = "0" }
         if sdlController { env["LARP_DS_SDL"] = "1" }
         if stereoAudio { env["LARP_MACOS_STEREO"] = "1" }
+        var runtime: [String: String] = [
+            "D3DM_MTL4": graphicsAPI == .metal4 ? "1" : "0",
+            "LARP_RT": rayTracing ? "hardware" : "off",
+            "LARP_FRAME_GENERATION": frameGeneration.rawValue,
+            "LARP_MACOS_FRAME_PRIORITY": framePriority ? "1" : "0",
+        ]
+        if reducedPostFX {
+            runtime["LARP_DEPTH_OF_FIELD"] = "off"
+            runtime["LARP_HEAT_HAZE"] = "off"
+        }
+        if textureDetail != .standard { runtime["LARP_TEXTURE_DETAIL"] = textureDetail.rawValue }
+        if drawScale != .standard { runtime["LARP_DRAW_SCALE"] = drawScale.rawValue }
+        if crowdDensity != .standard { runtime["LARP_CROWD_DENSITY"] = crowdDensity.rawValue }
+        if trafficDensity != .standard { runtime["LARP_TRAFFIC_DENSITY"] = trafficDensity.rawValue }
+        env["SAKE_RUNTIME_SETTINGS"] = settingsJSON(runtime)
+        fps.reset()
+        metricsBuffer = ""
         appendLog("Launching \(exe.lastPathComponent) with \(preset.rawValue) preset.")
-        run(executable: URL(fileURLWithPath: "/usr/bin/python3"), arguments: args, environment: env, label: "Game", markRunning: true) { [weak self] status in
+        run(executable: URL(fileURLWithPath: "/usr/bin/python3"),
+            arguments: ["-B", "-c", RuntimeLauncher.script, translator.path] + args,
+            environment: env, label: "Game", markRunning: true) { [weak self] status in
             self?.appendLog(status == 0 ? "Game exited normally." : "Game exited with code \(status).")
         }
     }
@@ -972,7 +1487,9 @@ final class LauncherModel: ObservableObject {
             report += "Hardware: \(hardwareSummary())\n\n"
             report += "Settings\n"
             report += "  preset=\(preset.rawValue) output=\(output.rawValue) vsync=\(vsync) prewarm=\(prewarm) fsr4=\(fsr4.rawValue)\n"
-            report += "  frameCap=\(frameCap) threadQoS=\(threadQoS) keepAwake=\(keepAwake) perfOverlay=\(perfOverlay) pipelineWorkers=\(pipelineWorkers.isEmpty ? "auto" : pipelineWorkers)\n"
+            report += "  frameCap=\(frameCap) frameGeneration=\(frameGeneration.rawValue) threadQoS=\(threadQoS) keepAwake=\(keepAwake) overlay=\(overlayMode.rawValue) pipelineWorkers=\(pipelineWorkers.isEmpty ? "auto" : pipelineWorkers)\n"
+            report += "  textureDetail=\(textureDetail.rawValue.isEmpty ? "default" : textureDetail.rawValue) drawScale=\(drawScale.rawValue.isEmpty ? "default" : drawScale.rawValue) crowd=\(crowdDensity.rawValue.isEmpty ? "default" : crowdDensity.rawValue) traffic=\(trafficDensity.rawValue.isEmpty ? "default" : trafficDensity.rawValue)\n"
+            report += "  graphicsAPI=\(graphicsAPI == .metal4 ? "Metal 4" : "Metal 3") rayTracing=\(rayTracing ? "hardware" : "off") framePriority=\(framePriority) reducedPostFX=\(reducedPostFX)\n"
             report += "  streamedTextures=\(streamedTextures) sdlController=\(sdlController) stereoAudio=\(stereoAudio)\n\n"
             report += "Paths\n"
             report += "  runtime=\(paths.fork.path)\n"
@@ -1024,6 +1541,133 @@ extension EnvironmentValues {
 extension Font {
     static func sake(_ size: CGFloat, weight: Font.Weight = .regular, scale: CGFloat) -> Font {
         .system(size: size * scale, weight: weight)
+    }
+}
+
+// MARK: - Liquid Glass FPS HUD
+
+final class HUDWindow: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+@MainActor
+final class FPSHUDController {
+    private let panel: HUDWindow
+
+    init(stats: FPSStats) {
+        let hosting = NSHostingView(rootView: FPSHUDView(stats: stats))
+        hosting.layoutSubtreeIfNeeded()
+        var size = hosting.fittingSize
+        if size.height < 40 { size = NSSize(width: 300, height: 164) }
+        let panel = HUDWindow(contentRect: NSRect(origin: .zero, size: size),
+                              styleMask: [.borderless, .nonactivatingPanel],
+                              backing: .buffered, defer: false)
+        panel.contentView = hosting
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        self.panel = panel
+    }
+
+    func show() {
+        if let screen = NSScreen.main ?? NSScreen.screens.first {
+            let frame = screen.frame
+            let size = panel.frame.size
+            panel.setFrameOrigin(NSPoint(x: frame.minX + 24, y: frame.maxY - size.height - 24))
+        }
+        panel.orderFrontRegardless()
+    }
+
+    func hide() {
+        panel.orderOut(nil)
+    }
+}
+
+struct FPSHUDView: View {
+    @ObservedObject var stats: FPSStats
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(stats.presentFPS > 0 ? "\(Int(stats.presentFPS.rounded()))" : "—")
+                    .font(.system(size: 36, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .contentTransition(.numericText())
+                Text("FPS")
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.62))
+                Spacer()
+                if stats.generatedFPS > 0.5 {
+                    pill("FG \(max(2, Int((stats.presentFPS / max(stats.renderFPS, 0.1)).rounded())))×", tint: .white)
+                } else if stats.gpuHang {
+                    pill("GPU hang", tint: .orange)
+                }
+            }
+            HStack(spacing: 18) {
+                metric("Render", stats.renderFPS > 0 ? String(format: "%.0f", stats.renderFPS) : "—")
+                metric("Frame", stats.frameMs > 0 ? String(format: "%.1f ms", stats.frameMs) : "—")
+                metric("1% low", stats.low1Percent > 0 ? String(format: "%.0f", stats.low1Percent) : "—")
+            }
+            FPSGraph(values: stats.history)
+                .frame(height: 24)
+        }
+        .padding(16)
+        .frame(width: 296)
+        .glassEffect(.regular.tint(Color.black.opacity(0.34)),
+                     in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+        )
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func metric(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(label.uppercased())
+                .font(.system(size: 9, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.55))
+            Text(value)
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+        }
+    }
+
+    private func pill(_ text: String, tint: Color) -> some View {
+        Text(text)
+            .font(.system(size: 11, weight: .bold, design: .rounded))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(Color.white.opacity(0.14)))
+    }
+}
+
+struct FPSGraph: View {
+    let values: [Double]
+
+    var body: some View {
+        Canvas { context, size in
+            guard values.count > 1 else { return }
+            let upper = max(values.max() ?? 60, 60)
+            var path = Path()
+            for (index, value) in values.enumerated() {
+                let x = size.width * CGFloat(index) / CGFloat(values.count - 1)
+                let y = size.height * (1 - CGFloat(value / upper))
+                let point = CGPoint(x: x, y: min(max(y, 0), size.height))
+                if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+            context.stroke(path, with: .color(.white.opacity(0.85)),
+                           style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+        }
     }
 }
 
@@ -1226,6 +1870,26 @@ struct ContentView: View {
 
     private var playPane: some View {
         page("Play") {
+            if model.runningFromDiskImage {
+                SectionBlock(title: "Install") {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Sake is running from the disk image")
+                                .font(.sake(14, weight: .semibold, scale: s))
+                            Text("Install it to Applications to launch it like a normal app.")
+                                .font(.sake(12.5, scale: s))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 12)
+                        Button("Install to Applications", systemImage: "arrow.down.app") {
+                            model.installToApplications()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(model.accentColor)
+                        .font(.sake(13, weight: .semibold, scale: s))
+                    }
+                }
+            }
             SectionBlock(title: "Game") {
                 HStack(spacing: 10) {
                     Text(model.gamePath.isEmpty ? "No game folder selected" : model.gamePath)
@@ -1352,6 +2016,18 @@ struct ContentView: View {
                     }.labelsHidden().frame(width: 140 * s)
                 }
                 Divider()
+                optionRow("Frame generation") {
+                    Picker("Frame generation", selection: $model.frameGeneration) {
+                        ForEach(FrameGeneration.allCases) { f in Text(f.label).tag(f) }
+                    }.labelsHidden().frame(width: 140 * s)
+                }
+                Divider()
+                optionRow("Graphics API") {
+                    Picker("Graphics API", selection: $model.graphicsAPI) {
+                        ForEach(GraphicsAPI.allCases) { g in Text(g.rawValue).tag(g) }
+                    }.labelsHidden().frame(width: 210 * s)
+                }
+                Divider()
                 optionRow("Pipeline workers") {
                     Picker("Workers", selection: $model.pipelineWorkers) {
                         Text("Auto").tag("")
@@ -1369,11 +2045,46 @@ struct ContentView: View {
                 Divider()
                 toggleRow("Thread QoS", isOn: $model.threadQoS)
                 Divider()
+                toggleRow("Frame thread priority", isOn: $model.framePriority)
+                Divider()
                 toggleRow("Keep awake", isOn: $model.keepAwake)
                 Divider()
-                toggleRow("Performance overlay", isOn: $model.perfOverlay)
+                optionRow("Performance HUD") {
+                    Picker("Performance HUD", selection: $model.overlayMode) {
+                        ForEach(OverlayMode.allCases) { m in Text(m.label).tag(m) }
+                    }.labelsHidden().frame(width: 180 * s)
+                }
                 Divider()
                 toggleRow("Keep streamed textures", isOn: $model.streamedTextures)
+            }
+            SectionBlock(title: "Performance boost") {
+                toggleRow("Ray tracing", isOn: $model.rayTracing)
+                Divider()
+                toggleRow("Reduced post-processing", isOn: $model.reducedPostFX)
+                Divider()
+                optionRow("Texture detail") {
+                    Picker("Texture detail", selection: $model.textureDetail) {
+                        ForEach(TextureDetailOption.allCases) { v in Text(v.label).tag(v) }
+                    }.labelsHidden().frame(width: 160 * s)
+                }
+                Divider()
+                optionRow("Draw distance") {
+                    Picker("Draw distance", selection: $model.drawScale) {
+                        ForEach(DrawScaleOption.allCases) { v in Text(v.label).tag(v) }
+                    }.labelsHidden().frame(width: 160 * s)
+                }
+                Divider()
+                optionRow("Crowd density") {
+                    Picker("Crowd density", selection: $model.crowdDensity) {
+                        ForEach(DensityOption.allCases) { v in Text(v.label).tag(v) }
+                    }.labelsHidden().frame(width: 160 * s)
+                }
+                Divider()
+                optionRow("Traffic density") {
+                    Picker("Traffic density", selection: $model.trafficDensity) {
+                        ForEach(DensityOption.allCases) { v in Text(v.label).tag(v) }
+                    }.labelsHidden().frame(width: 160 * s)
+                }
             }
             SectionBlock(title: "Input & Audio") {
                 toggleRow("SDL controllers", isOn: $model.sdlController)
@@ -1382,9 +2093,11 @@ struct ContentView: View {
             }
             SectionBlock(title: "Tips") {
                 VStack(alignment: .leading, spacing: 9) {
-                    tip("F10 → Picture: Depth of field Off, Motion blur 0, Vignette Off", "camera.filters")
-                    tip("F9: performance overlay · Option+Return: borderless fullscreen", "keyboard")
-                    tip("Keep shader cache between launches; use Max FPS preset for 60 cap at 720p", "flame.fill")
+                    tip("Metal 3 is default; Metal 4 can stop presenting after GPU faults", "cpu")
+                    tip("Ray tracing Off skips DXR builds and ray work. Biggest gain in dense city areas", "speedometer")
+                    tip("Keep frame generation Off if the GPU hangs; use Max FPS preset for 60 cap at 720p", "flame.fill")
+                    tip("Reduced post-processing recompiles shaders once on next start", "camera.filters")
+                    tip("Performance HUD: Liquid Glass panel floats top-left while playing", "keyboard")
                     tip("Close other GPU apps (Chrome, Dock Stage Manager) while playing", "memorychip")
                 }
             }
@@ -1598,6 +2311,32 @@ struct ContentView: View {
                     .controlSize(.large)
                     .disabled(model.isBusy || model.isRunning || !model.forkReady)
                     Spacer()
+                }
+            }
+            SectionBlock(title: "Updates") {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Sake v\(model.appVersion)")
+                            .font(.sake(14, weight: .semibold, scale: s))
+                        Text(model.updateStatus.isEmpty ? "Checks GitHub Releases on launch." : model.updateStatus)
+                            .font(.sake(12.5, scale: s))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 12)
+                    if let version = model.updateAvailable {
+                        Button("Update to v\(version)", systemImage: "arrow.down.circle.fill") {
+                            model.installUpdate()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(model.accentColor)
+                        .disabled(model.isRunning || model.isBusy)
+                        .font(.sake(13, weight: .semibold, scale: s))
+                    }
+                    Button("Check for Updates", systemImage: "arrow.triangle.2.circlepath") {
+                        model.checkForUpdates(silent: false)
+                    }
+                    .buttonStyle(.bordered)
+                    .font(.sake(13, weight: .medium, scale: s))
                 }
             }
             SectionBlock(title: "Maintenance") {

@@ -1,7 +1,7 @@
 First launch
 
-1. Drag Sake.app to Applications.
-2. Open Sake.app. macOS says it cannot verify the app: click Done.
+1. Drag Sake.app to Applications, or open Sake and click "Install to Applications".
+2. Open Sake.app from Applications. macOS says it cannot verify the app: click Done.
 3. Open System Settings > Privacy & Security.
 4. Under Security, click Open Anyway, then confirm Open.
-5. Sake opens. This is needed only once.
+5. Sake opens from Applications every time after that. Open Anyway is needed only once.
