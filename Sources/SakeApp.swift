@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Carbon
 import Combine
 import CryptoKit
 import Foundation
@@ -250,17 +251,16 @@ enum DensityOption: String, CaseIterable, Identifiable {
     var label: String { self == .standard ? "Default" : "\(Int((Double(rawValue) ?? 1) * 100))%" }
 }
 
-enum OverlayMode: String, CaseIterable, Identifiable {
-    case glass = "glass"
-    case classic = "classic"
-    case off = "off"
-    var id: String { rawValue }
+enum HUDMode {
+    case off
+    case simple
+    case full
 
-    var label: String {
+    var next: HUDMode {
         switch self {
-        case .glass: return "Liquid Glass"
-        case .classic: return "Classic (F9)"
-        case .off: return "Off"
+        case .off: return .simple
+        case .simple: return .full
+        case .full: return .off
         }
     }
 }
@@ -342,8 +342,15 @@ final class FPSStats: ObservableObject {
     @Published var renderFPS: Double = 0
     @Published var generatedFPS: Double = 0
     @Published var p99Ms: Double = 0
+    @Published var longestMs: Double = 0
+    @Published var prepMs: Double = 0
+    @Published var frameWaitMs: Double = 0
+    @Published var psoMs: Double = 0
+    @Published var drawsPerFrame: Double = 0
+    @Published var dxrBuilds: Double = 0
     @Published var history: [Double] = []
     @Published var gpuHang = false
+    @Published var mode: HUDMode = .off
 
     var frameMs: Double { presentFPS > 0 ? 1000 / presentFPS : 0 }
     var low1Percent: Double { p99Ms > 0 ? 1000 / p99Ms : 0 }
@@ -353,8 +360,15 @@ final class FPSStats: ObservableObject {
         renderFPS = 0
         generatedFPS = 0
         p99Ms = 0
+        longestMs = 0
+        prepMs = 0
+        frameWaitMs = 0
+        psoMs = 0
+        drawsPerFrame = 0
+        dxrBuilds = 0
         history = []
         gpuHang = false
+        mode = .off
     }
 }
 
@@ -437,7 +451,7 @@ final class LauncherModel: ObservableObject {
     @Published var drawScale: DrawScaleOption = .standard
     @Published var crowdDensity: DensityOption = .standard
     @Published var trafficDensity: DensityOption = .standard
-    @Published var overlayMode: OverlayMode = .glass { didSet { if oldValue != overlayMode { updateHUDVisibility() } } }
+    @Published var perfOverlay: Bool = true
     @Published var graphicsAPI: GraphicsAPI = .metal3
     @Published var rayTracing: Bool = true
     @Published var framePriority: Bool = true
@@ -481,6 +495,8 @@ final class LauncherModel: ObservableObject {
     private var process: Process?
     private var autoInput: Pipe?
     private var applyingPreset = false
+    private var f9HotKey: EventHotKeyRef?
+    private var f9Handler: EventHandlerRef?
 
     var runningFromDiskImage: Bool { Bundle.main.bundlePath.hasPrefix("/Volumes/") }
 
@@ -491,9 +507,18 @@ final class LauncherModel: ObservableObject {
         if gamePath.isEmpty { autoDetectGame() } else { setGame(gamePath) }
         probePassed = UserDefaults.standard.bool(forKey: "probePassed")
         refreshDependencies()
+        installF9HotKey()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             self?.checkForUpdates(silent: true)
         }
+    }
+
+    private func installF9HotKey() {
+        var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), sakeF9Handler, 1, &type,
+                            Unmanaged.passUnretained(self).toOpaque(), &f9Handler)
+        let id = EventHotKeyID(signature: OSType(0x53414B45), id: 1)
+        RegisterEventHotKey(UInt32(kVK_F9), 0, id, GetApplicationEventTarget(), 0, &f9HotKey)
     }
 
     var accentColor: Color { accent.color }
@@ -537,7 +562,7 @@ final class LauncherModel: ObservableObject {
         drawScale = d.string(forKey: "drawScale").flatMap(DrawScaleOption.init(rawValue:)) ?? .standard
         crowdDensity = d.string(forKey: "crowdDensity").flatMap(DensityOption.init(rawValue:)) ?? .standard
         trafficDensity = d.string(forKey: "trafficDensity").flatMap(DensityOption.init(rawValue:)) ?? .standard
-        overlayMode = d.string(forKey: "overlayMode").flatMap(OverlayMode.init(rawValue:)) ?? .glass
+        perfOverlay = d.object(forKey: "perfOverlay") as? Bool ?? true
         graphicsAPI = d.string(forKey: "graphicsAPI").flatMap(GraphicsAPI.init(rawValue:)) ?? .metal3
         rayTracing = d.object(forKey: "rayTracing") as? Bool ?? true
         framePriority = d.object(forKey: "framePriority") as? Bool ?? true
@@ -572,7 +597,7 @@ final class LauncherModel: ObservableObject {
         d.set(drawScale.rawValue, forKey: "drawScale")
         d.set(crowdDensity.rawValue, forKey: "crowdDensity")
         d.set(trafficDensity.rawValue, forKey: "trafficDensity")
-        d.set(overlayMode.rawValue, forKey: "overlayMode")
+        d.set(perfOverlay, forKey: "perfOverlay")
         d.set(graphicsAPI.rawValue, forKey: "graphicsAPI")
         d.set(rayTracing, forKey: "rayTracing")
         d.set(framePriority, forKey: "framePriority")
@@ -590,7 +615,7 @@ final class LauncherModel: ObservableObject {
     func resetSettings() {
         let d = UserDefaults.standard
         for key in ["gamePath", "forkPath", "preset", "output", "vsync", "prewarm", "fsr4", "threadQoS",
-                    "keepAwake", "frameCap", "perfOverlay", "overlayMode", "frameGeneration", "textureDetail",
+                    "keepAwake", "frameCap", "perfOverlay", "frameGeneration", "textureDetail",
                     "drawScale", "crowdDensity", "trafficDensity", "graphicsAPI", "rayTracing",
                     "framePriority", "reducedPostFX", "pipelineWorkers", "streamedTextures",
                     "sdlController", "stereoAudio", "uiScale", "accent", "appearance",
@@ -822,10 +847,16 @@ final class LauncherModel: ObservableObject {
                 fps.renderFPS = render
                 fps.presentFPS = present
                 fps.generatedFPS = generated
+                if let v = metricValue(line, "prep_avg_ms=") { fps.prepMs = v }
+                if let v = metricValue(line, "frame_wait_avg_ms=") { fps.frameWaitMs = v }
+                if let v = metricValue(line, "pso_wait_avg_ms=") { fps.psoMs = v }
+                if let v = metricValue(line, "draws_per_frame=") { fps.drawsPerFrame = v }
+                if let v = metricValue(line, "dxr_builds_recorded=") { fps.dxrBuilds = v }
                 fps.history.append(present)
                 if fps.history.count > 48 { fps.history.removeFirst(fps.history.count - 48) }
             } else if line.contains("times between presents") {
                 if let p99 = metricValue(line, "99th") { fps.p99Ms = p99 }
+                if let longest = metricValue(line, "longest") { fps.longestMs = longest }
             } else if line.contains("Caused GPU Hang Error") {
                 fps.gpuHang = true
             }
@@ -833,9 +864,15 @@ final class LauncherModel: ObservableObject {
     }
 
     func updateHUDVisibility() {
-        let show = isRunning && overlayMode == .glass
+        let show = isRunning && fps.mode != .off
         if show && hud == nil { hud = FPSHUDController(stats: fps) }
         if show { hud?.show() } else { hud?.hide() }
+    }
+
+    func cyclePerformanceHUD() {
+        guard isRunning else { return }
+        fps.mode = fps.mode.next
+        updateHUDVisibility()
     }
 
     func installToApplications() {
@@ -1365,7 +1402,6 @@ final class LauncherModel: ObservableObject {
         var env = baseEnvironment()
         env["VODKA_KEEP_AWAKE"] = keepAwake ? "1" : "0"
         env["LARP_FRAME_RATE"] = String(frameCap)
-        env["LARP_PERF_OVERLAY"] = overlayMode == .classic ? "1" : "0"
         if !pipelineWorkers.isEmpty { env["LARP_PIPELINE_WORKERS"] = pipelineWorkers }
         if streamedTextures { env["LARP_STREAMED_DISCARD"] = "0" }
         if sdlController { env["LARP_DS_SDL"] = "1" }
@@ -1375,6 +1411,7 @@ final class LauncherModel: ObservableObject {
             "LARP_RT": rayTracing ? "hardware" : "off",
             "LARP_FRAME_GENERATION": frameGeneration.rawValue,
             "LARP_MACOS_FRAME_PRIORITY": framePriority ? "1" : "0",
+            "LARP_PERF_OVERLAY": "0",
         ]
         if reducedPostFX {
             runtime["LARP_DEPTH_OF_FIELD"] = "off"
@@ -1386,6 +1423,7 @@ final class LauncherModel: ObservableObject {
         if trafficDensity != .standard { runtime["LARP_TRAFFIC_DENSITY"] = trafficDensity.rawValue }
         env["SAKE_RUNTIME_SETTINGS"] = settingsJSON(runtime)
         fps.reset()
+        fps.mode = perfOverlay ? .full : .off
         metricsBuffer = ""
         appendLog("Launching \(exe.lastPathComponent) with \(preset.rawValue) preset.")
         run(executable: URL(fileURLWithPath: "/usr/bin/python3"),
@@ -1487,7 +1525,7 @@ final class LauncherModel: ObservableObject {
             report += "Hardware: \(hardwareSummary())\n\n"
             report += "Settings\n"
             report += "  preset=\(preset.rawValue) output=\(output.rawValue) vsync=\(vsync) prewarm=\(prewarm) fsr4=\(fsr4.rawValue)\n"
-            report += "  frameCap=\(frameCap) frameGeneration=\(frameGeneration.rawValue) threadQoS=\(threadQoS) keepAwake=\(keepAwake) overlay=\(overlayMode.rawValue) pipelineWorkers=\(pipelineWorkers.isEmpty ? "auto" : pipelineWorkers)\n"
+            report += "  frameCap=\(frameCap) frameGeneration=\(frameGeneration.rawValue) threadQoS=\(threadQoS) keepAwake=\(keepAwake) perfOverlay=\(perfOverlay) pipelineWorkers=\(pipelineWorkers.isEmpty ? "auto" : pipelineWorkers)\n"
             report += "  textureDetail=\(textureDetail.rawValue.isEmpty ? "default" : textureDetail.rawValue) drawScale=\(drawScale.rawValue.isEmpty ? "default" : drawScale.rawValue) crowd=\(crowdDensity.rawValue.isEmpty ? "default" : crowdDensity.rawValue) traffic=\(trafficDensity.rawValue.isEmpty ? "default" : trafficDensity.rawValue)\n"
             report += "  graphicsAPI=\(graphicsAPI == .metal4 ? "Metal 4" : "Metal 3") rayTracing=\(rayTracing ? "hardware" : "off") framePriority=\(framePriority) reducedPostFX=\(reducedPostFX)\n"
             report += "  streamedTextures=\(streamedTextures) sdlController=\(sdlController) stereoAudio=\(stereoAudio)\n\n"
@@ -1546,6 +1584,13 @@ extension Font {
 
 // MARK: - Liquid Glass FPS HUD
 
+private func sakeF9Handler(_ call: EventHandlerCallRef?, _ event: EventRef?, _ userData: UnsafeMutableRawPointer?) -> OSStatus {
+    guard let userData else { return noErr }
+    let model = Unmanaged<LauncherModel>.fromOpaque(userData).takeUnretainedValue()
+    DispatchQueue.main.async { model.cyclePerformanceHUD() }
+    return noErr
+}
+
 final class HUDWindow: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -1554,12 +1599,14 @@ final class HUDWindow: NSPanel {
 @MainActor
 final class FPSHUDController {
     private let panel: HUDWindow
+    private let hosting: NSHostingView<FPSHUDView>
+    private var modeSink: AnyCancellable?
 
     init(stats: FPSStats) {
-        let hosting = NSHostingView(rootView: FPSHUDView(stats: stats))
+        hosting = NSHostingView(rootView: FPSHUDView(stats: stats))
         hosting.layoutSubtreeIfNeeded()
         var size = hosting.fittingSize
-        if size.height < 40 { size = NSSize(width: 300, height: 164) }
+        if size.width < 1 || size.height < 1 { size = NSSize(width: 300, height: 164) }
         let panel = HUDWindow(contentRect: NSRect(origin: .zero, size: size),
                               styleMask: [.borderless, .nonactivatingPanel],
                               backing: .buffered, defer: false)
@@ -1573,14 +1620,31 @@ final class FPSHUDController {
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         self.panel = panel
+        modeSink = stats.$mode.receive(on: DispatchQueue.main).sink { [weak self] mode in
+            guard mode != .off else { return }
+            DispatchQueue.main.async { self?.fit() }
+        }
     }
 
-    func show() {
+    private func place() {
         if let screen = NSScreen.main ?? NSScreen.screens.first {
             let frame = screen.frame
             let size = panel.frame.size
             panel.setFrameOrigin(NSPoint(x: frame.minX + 24, y: frame.maxY - size.height - 24))
         }
+    }
+
+    private func fit() {
+        hosting.layoutSubtreeIfNeeded()
+        let size = hosting.fittingSize
+        if size.width > 0 && size.height > 0 && panel.frame.size != size {
+            panel.setContentSize(size)
+        }
+        place()
+    }
+
+    func show() {
+        fit()
         panel.orderFrontRegardless()
     }
 
@@ -1593,6 +1657,20 @@ struct FPSHUDView: View {
     @ObservedObject var stats: FPSStats
 
     var body: some View {
+        Group {
+            switch stats.mode {
+            case .off:
+                EmptyView()
+            case .simple:
+                panel(simple: true)
+            case .full:
+                panel(simple: false)
+            }
+        }
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func panel(simple: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(stats.presentFPS > 0 ? "\(Int(stats.presentFPS.rounded()))" : "—")
@@ -1615,18 +1693,29 @@ struct FPSHUDView: View {
                 metric("Frame", stats.frameMs > 0 ? String(format: "%.1f ms", stats.frameMs) : "—")
                 metric("1% low", stats.low1Percent > 0 ? String(format: "%.0f", stats.low1Percent) : "—")
             }
-            FPSGraph(values: stats.history)
-                .frame(height: 24)
+            if !simple {
+                FPSGraph(values: stats.history)
+                    .frame(height: 24)
+                HStack(spacing: 18) {
+                    metric("Longest", stats.longestMs > 0 ? String(format: "%.1f ms", stats.longestMs) : "—")
+                    metric("Prepare", stats.prepMs > 0 ? String(format: "%.2f ms", stats.prepMs) : "—")
+                    metric("Wait", stats.frameWaitMs > 0 ? String(format: "%.1f ms", stats.frameWaitMs) : "—")
+                }
+                HStack(spacing: 18) {
+                    metric("PSO wait", stats.psoMs > 0 ? String(format: "%.2f ms", stats.psoMs) : "—")
+                    metric("Draws", stats.drawsPerFrame > 0 ? String(format: "%.0f", stats.drawsPerFrame) : "—")
+                    metric("DXR", stats.dxrBuilds > 0 ? String(format: "%.0f", stats.dxrBuilds) : "—")
+                }
+            }
         }
         .padding(16)
-        .frame(width: 296)
+        .frame(width: simple ? 260 : 300)
         .glassEffect(.regular.tint(Color.black.opacity(0.34)),
                      in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
         )
-        .environment(\.colorScheme, .dark)
     }
 
     private func metric(_ label: String, _ value: String) -> some View {
@@ -2049,11 +2138,7 @@ struct ContentView: View {
                 Divider()
                 toggleRow("Keep awake", isOn: $model.keepAwake)
                 Divider()
-                optionRow("Performance HUD") {
-                    Picker("Performance HUD", selection: $model.overlayMode) {
-                        ForEach(OverlayMode.allCases) { m in Text(m.label).tag(m) }
-                    }.labelsHidden().frame(width: 180 * s)
-                }
+                toggleRow("Performance overlay", isOn: $model.perfOverlay)
                 Divider()
                 toggleRow("Keep streamed textures", isOn: $model.streamedTextures)
             }
@@ -2097,7 +2182,7 @@ struct ContentView: View {
                     tip("Ray tracing Off skips DXR builds and ray work. Biggest gain in dense city areas", "speedometer")
                     tip("Keep frame generation Off if the GPU hangs; use Max FPS preset for 60 cap at 720p", "flame.fill")
                     tip("Reduced post-processing recompiles shaders once on next start", "camera.filters")
-                    tip("Performance HUD: Liquid Glass panel floats top-left while playing", "keyboard")
+                    tip("F9 cycles performance overlay: Off → Simple → Full", "keyboard")
                     tip("Close other GPU apps (Chrome, Dock Stage Manager) while playing", "memorychip")
                 }
             }

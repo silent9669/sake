@@ -11,12 +11,12 @@ A small native macOS launcher for the community macOS VODKA fork. Named after sa
 
 ## Download & play
 
-1. Download `Sake-0.6.0.dmg` from [Releases](https://github.com/silent9669/sake/releases),
+1. Download `Sake-0.6.1.dmg` from [Releases](https://github.com/silent9669/sake/releases),
    open it, and drag `Sake.app` to Applications. If you open it straight from the disk image,
    click **Install to Applications** on the Play screen.
    First launch only: open `Sake.app`, click **Done** when macOS says it cannot verify the app,
    then go to **System Settings → Privacy & Security → Open Anyway** and confirm **Open**.
-   `Sake-0.6.0.zip` is also attached if you prefer a zip.
+   `Sake-0.6.1.zip` is also attached if you prefer a zip.
 2. Open Sake. In Settings → Setup & Dependencies, click **Fetch Dependencies**.
    This downloads the VODKA macOS runtime, MetalSharp-Wine 15.0, `d3dcompiler_47.dll` (checksum verified)
    and installs missing Homebrew packages (LLVM, LLD, MinGW-w64, Rustup). It can take a while
@@ -33,7 +33,7 @@ A small native macOS launcher for the community macOS VODKA fork. Named after sa
 - Presets: Balanced, Max FPS, Fast Launch, FSR 4 and Custom
 - Launch options: output size, frame cap, upscaler, graphics API (Metal 3 default, Metal 4 experimental),
   frame generation, pipeline workers, VSync, prewarm, thread QoS, frame thread priority, keep awake,
-  performance HUD (Liquid Glass, Classic F9 or Off), keep streamed textures, SDL controllers and stereo audio
+  performance overlay (Liquid Glass, F9 cycles Off → Simple → Full), keep streamed textures, SDL controllers and stereo audio
 - Performance boost controls: ray tracing, reduced post-processing, texture detail, draw distance,
   crowd density and traffic density
 - Auto-update: checks GitHub Releases on launch, asks before installing a newer build, verifies the
