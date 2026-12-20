@@ -111,9 +111,8 @@ enum SettingsCatalog {
                                                           .game("frame_generation_cleanup")]),
                 SettingGroup(title: "Detail", items: [.launch(.rayTracing), .launch(.textureDetail), .launch(.textureMemory),
                                                       .launch(.drawScale), .launch(.crowd), .launch(.traffic)]),
-                SettingGroup(title: "Effects", items: [.game("motion_blur"), .launch(.postFX), .game("depth_of_field"),
-                                                       .game("heat_haze"), .game("vignette"), .game("aim_vignette"),
-                                                       .game("dark_edges"), .game("rain_fix")]),
+                SettingGroup(title: "Effects", items: [.game("motion_blur"), .launch(.postFX), .game("vignette"),
+                                                       .game("aim_vignette"), .game("dark_edges"), .game("rain_fix")]),
             ]
         case .display:
             return [
@@ -410,7 +409,6 @@ struct GameSettingsView: View {
     }
 
     private func available(_ item: SettingItem) -> Bool {
-        if item == .launch(.postFX) { return !store.options.contains { $0.key == "depth_of_field" } }
         // VODKA-only launch options: WinMac's launch does not take them.
         let vodkaOnly: [LaunchSetting] = [.controllers, .metalHUD, .nativeHalf, .lightTileFix, .vsync, .textureMemory,
                                           .textureDetail, .fullscreen, .stereo, .upscaler]
