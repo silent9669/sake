@@ -32,6 +32,8 @@ struct RuntimePaths {
         }
         let direct = home.appendingPathComponent("vodka-macos-crossarch-quick-start")
         if valid(direct) { return direct }
+        let fetched = home.appendingPathComponent("Sake/Runtime/vodka-macos-crossarch-quick-start")
+        if valid(fetched) { return fetched }
         let children = (try? fm.contentsOfDirectory(
             at: home, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
         for child in children {
@@ -509,8 +511,7 @@ final class LauncherModel: ObservableObject {
             if let exe = findGameExecutable(in: root, maxDepth: 3), consider(exe) { return }
         }
         for top in tops {
-            let exe = top.appendingPathComponent("game_scarlett_master.exe")
-            if fm.fileExists(atPath: exe.path), consider(exe) { return }
+            if let exe = findGameExecutable(in: top, maxDepth: 3), consider(exe) { return }
         }
         if let exe = partial {
             setGame(exe.path)
