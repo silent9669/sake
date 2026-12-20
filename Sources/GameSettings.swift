@@ -49,7 +49,7 @@ enum LaunchSetting: String {
         case .frameCap: return "A steady lower limit feels smoother than a higher rate that keeps dropping."
         case .vsync: return "Waits for the display before showing a frame, so the picture does not tear."
         case .frameGeneration: return "Adds generated frames between real ones. It has caused GPU hangs on this runtime, so leave it off."
-        case .rayTracing: return "Ray-traced lighting and reflections. The largest single GPU cost on Mac."
+        case .rayTracing: return "Ray-traced lighting and reflections. The largest single GPU cost on Mac, but keep it on: with it off the game skips its lighting passes and the picture goes dark."
         case .textureDetail: return "Each step down halves the resolution of streamed textures."
         case .textureMemory: return "Keeps more sharp texture levels in memory. Costs memory, not GPU time."
         case .drawScale: return "How far away objects and grass keep their detail. Fewer draws help when the GPU is busy."
@@ -58,7 +58,7 @@ enum LaunchSetting: String {
         case .postFX: return "Blur outside the camera's focus, mostly in cutscenes, and shimmer above hot surfaces."
         case .output: return "The size of the game window. Higher sizes cost FPS."
         case .fullscreen: return "Starts borderless fullscreen. Option-Return switches while you play."
-        case .overlay: return "Sake's FPS overlay. F9 cycles Details, Compact and Hide while you play."
+        case .overlay: return "Sake's FPS overlay. ⌘O cycles Details, Compact and Hide while you play."
         case .metalHUD: return "Apple's own overlay with GPU time, at the top right of the game."
         case .controllers: return "Reads controllers through SDL instead of Apple's GameController."
         case .stereo: return "Mixes surround sound down to two channels."
@@ -358,7 +358,7 @@ struct GameSettingsView: View {
                     .foregroundStyle(.secondary)
             }
             if locked {
-                Label("The game's own options are locked while it runs. Use F10 in game.", systemImage: "lock")
+                Label("The game's own options are locked while it runs. Press ⌘, in game.", systemImage: "lock")
                     .font(.callout)
                     .foregroundStyle(.orange)
             }

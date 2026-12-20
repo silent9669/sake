@@ -70,6 +70,48 @@ let requiredGameFiles = [
 let fxcSHA256 = "4432bbd1a390874f3f0a503d45cc48d346abc3a8c0213c289f4b615bf0ee84f3"
 let forkArchiveURL = "https://github.com/mathiash98/vodka-macos/archive/ea9df825b610515d2d2e780d16946d65fb8db18f.tar.gz"
 let forkArchiveSHA256 = "105373c554a4d2e080777cf7bc36ca2871e711f37b626728f96ba772b0785dea"
+/// The fork's CrossArch first-launch setup (its crossarch-quick-start branch), which `main` does not have yet.
+let forkSetupPatchURL = "https://github.com/mathiash98/vodka-macos/commit/71d6936c84338ef16f55035902a914313fc50d73.patch"
+let forkSetupPatchSHA256 = "3badcd5fd778d0c09cdc698baa528b954e4acaa97a41c345c86539bf66bd6dd9"
+/// Written into the runtime folder once Sake has installed exactly this build.
+let runtimeStamp = "ea9df825+71d6936c+title1"
+let runtimeStampFile = ".sake-runtime"
+
+/// Lets VODKA_WINDOW_TITLE replace the live numbers the runtime writes into the game window's title.
+let windowTitlePatch = """
+import pathlib, sys
+host = pathlib.Path(sys.argv[1]) / "crates/larp-gpu/src/host.rs"
+old = '''        let text = format!(" | larp {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
+        let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
+'''
+new = '''        // Sake: VODKA_WINDOW_TITLE names the window once, in place of the live numbers.
+        static NAMED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        static NAMED_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let named = NAMED.get_or_init(|| std::env::var("VODKA_WINDOW_TITLE").ok().filter(|t| !t.is_empty()));
+        let mut text: Vec<u16> = match named {
+            Some(_) if NAMED_HWND.swap(hwnd.0 as usize, Ordering::Relaxed) == hwnd.0 as usize => return,
+            Some(name) => name.encode_utf16().collect(),
+            None => {
+                let text = format!(" | larp {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
+                caption.iter().copied().chain(text.encode_utf16()).collect()
+            }
+        };
+'''
+source = host.read_text()
+if source.count(old) == 1:
+    host.write_text(source.replace(old, new))
+    print("Window title patch applied.")
+else:
+    print("Window title patch skipped: the runtime's caption code changed.")
+"""
+
+/// True when Sake installed the pinned runtime, or the folder is the user's own git checkout.
+func runtimeIsCurrent(_ fork: URL) -> Bool {
+    if FileManager.default.fileExists(atPath: fork.appendingPathComponent(".git").path) { return true }
+    let stamp = try? String(contentsOf: fork.appendingPathComponent(runtimeStampFile), encoding: .utf8)
+    return stamp?.trimmingCharacters(in: .whitespacesAndNewlines) == runtimeStamp
+}
+
 let wineArchiveURL = "https://github.com/metalsharp/MetalSharp-Wine/releases/download/v15.0/MetalSharp-Wine-15.0-arm64.zip"
 let wineArchiveSHA256 = "c2b65452380dd50d2d62070a2a8423149a654b9fb319d5901d19bde6b846ae24"
 let fxcURL = "https://raw.githubusercontent.com/mozilla/fxc2/807d26f4e4e9e9d0d0d6c1e05493b28eafb20e91/dll/d3dcompiler_47.dll"
@@ -196,11 +238,11 @@ enum Preset: String, CaseIterable, Identifiable {
             switch m.tier {
             case .high: picks = "ray tracing on, full detail"
             case .mid: picks = "ray tracing on, Balanced render scale, depth of field and heat haze off"
-            case .entry: picks = "ray tracing off, Balanced render scale, 75% draw distance and density, depth of field and heat haze off"
+            case .entry: picks = "ray tracing on, Balanced render scale, 75% draw distance and density, depth of field and heat haze off"
             }
             return "Tuned for \(m.chip) with a \(m.gpuLabel): 1080p, 30 FPS, Metal 3, full prewarm, \(picks)."
         case .balanced: return "Series S, 720p -> 1080p, Metal 3, VSync, full prewarm, 30 FPS cap. Stable defaults."
-        case .performance: return "Series S native 720p, Metal 3, ray tracing, depth of field and heat haze off, reduced detail and density, 60 FPS cap. Highest FPS."
+        case .performance: return "Series S native 720p, Metal 3, depth of field and heat haze off, reduced detail and density, 60 FPS cap. Highest FPS."
         case .fastStart: return "Series S, 720p -> 1080p, Metal 3, VSync, selective prewarm. Faster launch, more first-use stutter in game."
         case .fsr4: return "Series S, 720p -> 1080p, Metal 3, VSync, FSR 4 Full RG upscaling, full prewarm."
         case .custom: return "Manual settings."
@@ -333,7 +375,7 @@ enum DensityOption: String, CaseIterable, Identifiable {
     var label: String { self == .standard ? "Default" : "\(Int((Double(rawValue) ?? 1) * 100))%" }
 }
 
-/// F9 cycles Details → Compact → Hide.
+/// ⌘O (or F9) cycles Details → Compact → Hide.
 enum HUDMode: CaseIterable {
     case full
     case simple
@@ -809,6 +851,7 @@ final class LauncherModel: ObservableObject {
     @Published var appearance: AppearanceMode = .system
 
     @Published var forkReady = false
+    @Published var runtimeCurrent = false
     @Published var wineReady = false
     @Published var toolkitVersion = "missing"
     @Published var binaryReady = false
@@ -846,8 +889,8 @@ final class LauncherModel: ObservableObject {
     private var tailHandle: FileHandle?
     private var tailStart = Date()
     private var gameActivity: NSObjectProtocol?
-    private var f9HotKey: EventHotKeyRef?
-    private var f9Handler: EventHandlerRef?
+    private var hotKeys: [EventHotKeyRef] = []
+    private var hotKeyHandler: EventHandlerRef?
 
     var runningFromDiskImage: Bool { Bundle.main.bundlePath.hasPrefix("/Volumes/") }
 
@@ -858,19 +901,59 @@ final class LauncherModel: ObservableObject {
         if gamePath.isEmpty { autoDetectGame() } else { setGame(gamePath) }
         probePassed = UserDefaults.standard.bool(forKey: "probePassed")
         refreshDependencies()
-        installF9HotKey()
+        installHotKeyHandler()
         sessions.scan(paths.playLogs)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             self?.checkForUpdates(silent: true)
         }
     }
 
-    private func installF9HotKey() {
+    private func installHotKeyHandler() {
         var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), sakeF9Handler, 1, &type,
-                            Unmanaged.passUnretained(self).toOpaque(), &f9Handler)
-        let id = EventHotKeyID(signature: OSType(0x53414B45), id: 1)
-        RegisterEventHotKey(UInt32(kVK_F9), 0, id, GetApplicationEventTarget(), 0, &f9HotKey)
+        InstallEventHandler(GetApplicationEventTarget(), sakeHotKeyHandler, 1, &type,
+                            Unmanaged.passUnretained(self).toOpaque(), &hotKeyHandler)
+    }
+
+    /// Game keys, held only while the game runs so other apps keep ⌘O, ⌘, and F9.
+    private func setGameHotKeys(_ on: Bool) {
+        hotKeys.forEach { UnregisterEventHotKey($0) }
+        hotKeys = []
+        guard on else { return }
+        let keys: [(UInt32, UInt32, UInt32)] = [
+            (UInt32(kVK_ANSI_O), UInt32(cmdKey), HotKey.overlay),
+            (UInt32(kVK_F9), 0, HotKey.overlay),
+            (UInt32(kVK_ANSI_Comma), UInt32(cmdKey), HotKey.gameSettings),
+        ]
+        for (code, modifiers, action) in keys {
+            var ref: EventHotKeyRef?
+            let id = EventHotKeyID(signature: OSType(0x53414B45), id: action)
+            if RegisterEventHotKey(code, modifiers, id, GetApplicationEventTarget(), 0, &ref) == noErr, let ref {
+                hotKeys.append(ref)
+            }
+        }
+    }
+
+    func handleHotKey(_ action: UInt32) {
+        guard isRunning else { return }
+        if action == HotKey.gameSettings { openGameMenu() } else { cyclePerformanceHUD() }
+    }
+
+    /// The runtime opens its menu on F10, which a MacBook's top row only sends with fn: send it to the game.
+    private func openGameMenu() {
+        guard CGPreflightPostEventAccess() else {
+            CGRequestPostEventAccess()
+            appendLog("Allow Sake in System Settings > Privacy & Security > Accessibility, then press ⌘, again.")
+            return
+        }
+        guard let game = NSWorkspace.shared.runningApplications.first(where: {
+            $0.bundleIdentifier == "com.metalsharp.wine" && $0.activationPolicy == .regular
+        }) else { return }
+        let source = CGEventSource(stateID: .hidSystemState)
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_F10), keyDown: down) else { continue }
+            event.flags = []
+            event.postToPid(game.processIdentifier)
+        }
     }
 
     var accentColor: Color { accent.color }
@@ -1033,7 +1116,6 @@ final class LauncherModel: ObservableObject {
             drawScale = .p75
             crowdDensity = .p50
             trafficDensity = .p50
-            rayTracing = false
             reducedPostFX = true
         }
         if p == .recommended {
@@ -1043,7 +1125,6 @@ final class LauncherModel: ObservableObject {
                 reducedPostFX = true
             }
             if tier == .entry {
-                rayTracing = false
                 drawScale = .p75
                 crowdDensity = .p75
                 trafficDensity = .p75
@@ -1141,6 +1222,7 @@ final class LauncherModel: ObservableObject {
         let fm = FileManager.default
         forkReady = fm.isExecutableFile(atPath: paths.fork.appendingPathComponent("start-macos.sh").path)
             && fm.fileExists(atPath: paths.fork.appendingPathComponent("tools/macos/translator.py").path)
+        runtimeCurrent = forkReady && runtimeIsCurrent(paths.fork)
         wineReady = fm.isExecutableFile(atPath: paths.wine.path)
         toolkitVersion = readableGTKVersion(paths)
         binaryReady = fm.isExecutableFile(atPath: paths.binary.path)
@@ -1731,17 +1813,32 @@ final class LauncherModel: ObservableObject {
                 exit 1
             fi
         }
-        if [ ! -x "$FORK/start-macos.sh" ] || [ ! -f "$FORK/tools/macos/translator.py" ]; then
+        STAMP="$(cat "$FORK/\(runtimeStampFile)" 2>/dev/null || true)"
+        if [ ! -x "$FORK/start-macos.sh" ] || [ ! -f "$FORK/tools/macos/translator.py" ] ||
+           { [ ! -d "$FORK/.git" ] && [ "$STAMP" != "\(runtimeStamp)" ]; }; then
             echo "Downloading runtime fork..."
             mkdir -p "$(dirname "$FORK")"
             curl -fL --retry 3 --progress-bar -o "$TMP/fork.tar.gz" "\(forkArchiveURL)"
             verify_sha "$TMP/fork.tar.gz" "\(forkArchiveSHA256)"
+            curl -fL --retry 3 -s -o "$TMP/setup.patch" "\(forkSetupPatchURL)"
+            verify_sha "$TMP/setup.patch" "\(forkSetupPatchSHA256)"
             mkdir -p "$TMP/fork"
             tar -xzf "$TMP/fork.tar.gz" -C "$TMP/fork"
             SRC="$(find "$TMP/fork" -maxdepth 1 -mindepth 1 -type d | head -n 1)"
             [ -n "$SRC" ]
-            rm -rf "$FORK"
+            (cd "$SRC" && git apply --exclude=README.md "$TMP/setup.patch")
+            /usr/bin/python3 - "$SRC" <<'PY'
+        \(windowTitlePatch)
+        PY
+            if [ -d "$FORK" ]; then
+                # Keep Wine; set the old runtime aside. Its build folder stays there: build scripts
+                # record absolute paths, so a moved cache fails to build.
+                if [ -e "$FORK/MetalSharp-Wine.app" ]; then mv "$FORK/MetalSharp-Wine.app" "$SRC/MetalSharp-Wine.app"; fi
+                mv "$FORK" "$FORK.previous-$(date +%Y%m%d-%H%M%S)"
+            fi
             mv "$SRC" "$FORK"
+            printf '%s\\n' "\(runtimeStamp)" > "$FORK/\(runtimeStampFile)"
+            echo "Runtime \(runtimeStamp) installed."
         fi
         if [ ! -x "$FORK/MetalSharp-Wine.app/Contents/MacOS/wine" ]; then
             echo "Downloading MetalSharp-Wine 15.0 arm64 (about 1.5 GB)..."
@@ -1789,6 +1886,7 @@ final class LauncherModel: ObservableObject {
         echo "Fetched dependencies are ready."
         """
         appendLog("Fetch Dependencies: downloading missing runtime, Wine, compiler DLL and toolchain libraries...")
+        let wasCurrent = runtimeCurrent
         run(executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script], label: "Fetch Dependencies") { [weak self] status in
             guard let self = self else { return }
             if status == 0 {
@@ -1799,8 +1897,8 @@ final class LauncherModel: ObservableObject {
                 }
                 self.refreshStatus()
                 self.appendLog("Dependencies fetched.")
-                if self.gameReady && !self.binaryReady {
-                    self.appendLog("Game found. Running Auto Setup...")
+                if self.gameReady && (!self.binaryReady || (!wasCurrent && self.runtimeCurrent)) {
+                    self.appendLog("Game found. Running Auto Setup to build the runtime...")
                     self.autoSetup()
                 } else if !self.gameReady {
                     self.appendLog("Next: choose your game folder in Play. Game files are not downloadable.")
@@ -1886,11 +1984,14 @@ final class LauncherModel: ObservableObject {
             "LARP_MACOS_FRAME_PRIORITY": framePriority ? "1" : "0",
             "LARP_PERF_OVERLAY": "0",
         ]
+        if let name = GameIcon.displayName(for: exe) { runtime["VODKA_WINDOW_TITLE"] = name }
         if reducedPostFX {
             runtime["LARP_DEPTH_OF_FIELD"] = "off"
             runtime["LARP_HEAT_HAZE"] = "off"
         }
-        if renderScale != .auto {
+        if renderScale != .auto && !runtimeCurrent {
+            appendLog("Render scale \(renderScale.label) needs the runtime update (older runtimes crash at sizes other than 720p). Using 720p.")
+        } else if renderScale != .auto {
             runtime["LARP_UPSCALER_SCALE"] = renderScale.rawValue
             env["SAKE_RENDER_SCALES"] = settingsJSON([output.rawValue: renderScale.rawValue])
         }
@@ -1926,12 +2027,14 @@ final class LauncherModel: ObservableObject {
         sessionSettings = settingsSnapshot
         gameActivity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .latencyCritical], reason: "Game running")
+        setGameHotKeys(true)
         tailTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.pollPlayLog() }
         }
     }
 
     private func stopGameSession() {
+        setGameHotKeys(false)
         pollPlayLog()
         tailTimer?.invalidate()
         tailTimer = nil
@@ -2095,10 +2198,18 @@ final class LauncherModel: ObservableObject {
 
 // MARK: - Liquid Glass FPS HUD
 
-private func sakeF9Handler(_ call: EventHandlerCallRef?, _ event: EventRef?, _ userData: UnsafeMutableRawPointer?) -> OSStatus {
-    guard let userData else { return noErr }
+enum HotKey {
+    static let overlay: UInt32 = 1
+    static let gameSettings: UInt32 = 2
+}
+
+private func sakeHotKeyHandler(_ call: EventHandlerCallRef?, _ event: EventRef?, _ userData: UnsafeMutableRawPointer?) -> OSStatus {
+    guard let userData, let event else { return noErr }
+    var id = EventHotKeyID()
+    GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
+                      MemoryLayout<EventHotKeyID>.size, nil, &id)
     let model = Unmanaged<LauncherModel>.fromOpaque(userData).takeUnretainedValue()
-    DispatchQueue.main.async { model.cyclePerformanceHUD() }
+    DispatchQueue.main.async { model.handleHotKey(id.id) }
     return noErr
 }
 
@@ -2218,6 +2329,10 @@ struct FPSHUDView: View {
                     metric("DXR", stats.dxrBuilds > 0 ? String(format: "%.0f", stats.dxrBuilds) : "—")
                 }
             }
+            HStack(spacing: 12) {
+                keyHint("⌘O", simple ? "Hide" : "Compact")
+                keyHint("⌘,", "Game settings")
+            }
         }
         .padding(16)
         .frame(width: simple ? 260 : 300)
@@ -2238,6 +2353,20 @@ struct FPSHUDView: View {
                 .font(.system(size: 13, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(.white)
+        }
+    }
+
+    private func keyHint(_ key: String, _ action: String) -> some View {
+        HStack(spacing: 5) {
+            Text(key)
+                .font(.system(size: 9, weight: .bold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.9))
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color.white.opacity(0.4)))
+            Text(action)
+                .font(.system(size: 10, weight: .medium, design: .rounded))
+                .foregroundStyle(.white.opacity(0.6))
         }
     }
 
@@ -2460,6 +2589,8 @@ struct ContentView: View {
     private var checks: [ReadinessCheck] {
         [
             ReadinessCheck(ok: model.forkReady, title: "VODKA runtime", detail: model.paths.fork.path),
+            ReadinessCheck(ok: model.runtimeCurrent, title: "Runtime version",
+                           detail: model.runtimeCurrent ? "Current" : "Update with Fetch Dependencies (fixes a crash)"),
             ReadinessCheck(ok: model.wineReady, title: "MetalSharp-Wine", detail: model.paths.wine.path),
             ReadinessCheck(ok: model.toolkitVersion != "missing", title: "Game Porting Toolkit",
                            detail: "D3DMetal \(model.toolkitVersion)"),
@@ -2534,7 +2665,7 @@ struct ContentView: View {
             Section("Session") {
                 toggle("Keep Mac awake", "cup.and.saucer", \.keepAwake)
                 toggle("Show FPS overlay at launch", "gauge.with.needle", \.perfOverlay,
-                       help: "F9 cycles the overlay while playing: Details, Compact, Hide.")
+                       help: "⌘O cycles the overlay while playing: Details, Compact, Hide. ⌘, opens the game's settings.")
                 toggle("Apple Metal HUD", "chart.bar.doc.horizontal", \.metalHUD,
                        help: "Apple's own overlay with GPU time, top right of the game.")
             }
@@ -2856,6 +2987,7 @@ struct SakeMain {
             let binary = fm.isExecutableFile(atPath: paths.binary.path)
             let toolkit = readableGTKVersion(paths)
             print("fork=\(fork ? "ok" : "missing") at \(paths.fork.path)")
+            print("runtime=\(fork && runtimeIsCurrent(paths.fork) ? "current" : "outdated")")
             print("wine=\(wine ? "ok" : "missing")")
             print("toolkit=\(toolkit)")
             print("binary=\(binary ? "ok" : "missing")")

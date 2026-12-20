@@ -8,7 +8,7 @@ the frame rate you want.
 
 ## Install
 
-1. Download `Sake-0.8.1.dmg` from [Releases](https://github.com/silent9669/sake/releases/latest) and drag
+1. Download `Sake-0.8.2.dmg` from [Releases](https://github.com/silent9669/sake/releases/latest) and drag
    **Sake** to **Applications**. A zip is attached too.
 2. First launch only: open Sake, click **Done** when macOS says it cannot verify the app, then go to
    **System Settings → Privacy & Security → Open Anyway**.
@@ -24,10 +24,10 @@ Game files are not included. Sake never downloads them.
 - One Play button, a frame-rate goal (20, 30, 40 or 60 FPS) and the controls that matter most:
   render scale, upscaler, ray tracing and the FPS overlay.
 - Presets: **For This Mac**, Balanced, Max FPS, Fast Launch, FSR 4 and Custom.
-- **For This Mac** reads your chip, GPU cores and memory. Smaller GPUs, such as an M3 Pro, get ray tracing off,
-  a Balanced render scale and 75% draw distance. Larger GPUs keep ray tracing. Every tier keeps Metal 3,
-  frame generation off and full shader prewarm, the most stable combination.
-- A Liquid Glass FPS overlay over the game. **F9** cycles Details, Compact and Hide.
+- **For This Mac** reads your chip, GPU cores and memory. Smaller GPUs, such as an M3 Pro, get a Balanced render
+  scale and 75% draw distance. Every tier keeps ray tracing on (with it off the game skips its lighting and the
+  picture goes dark), Metal 3, frame generation off and full shader prewarm, the most stable combination.
+- A Liquid Glass FPS overlay over the game. **⌘O** cycles Details, Compact and Hide, and **⌘,** opens the game's settings menu.
 - The game shows its own icon in the Dock, made from the logo in your game folder, instead of Wine's.
 
 **Sessions**

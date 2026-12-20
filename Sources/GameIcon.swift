@@ -13,18 +13,34 @@ enum GameIcon {
     /// The square logo named in the game folder's MicrosoftGame.config, largest first.
     static func logo(for exe: URL) -> URL? {
         let folder = exe.deletingLastPathComponent()
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        guard let config = names.first(where: { $0.lowercased() == "microsoftgame.config" }),
-              let text = try? String(contentsOf: folder.appendingPathComponent(config), encoding: .utf8)
-        else { return nil }
         for attribute in ["Square480x480Logo", "Square150x150Logo", "StoreLogo"] {
-            guard let range = text.range(of: "\(attribute)=\"") else { continue }
-            let rest = text[range.upperBound...]
-            guard let end = rest.firstIndex(of: "\"") else { continue }
-            let url = folder.appendingPathComponent(String(rest[..<end]))
+            guard let value = config(exe, attribute) else { continue }
+            let url = folder.appendingPathComponent(value)
             if FileManager.default.fileExists(atPath: url.path) { return url }
         }
         return nil
+    }
+
+    /// The game's name as its MicrosoftGame.config gives it, for the window title.
+    static func displayName(for exe: URL) -> String? {
+        guard let name = config(exe, "DefaultDisplayName") else { return nil }
+        let decoded = name.replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&amp;", with: "&").trimmingCharacters(in: .whitespaces)
+        return decoded.isEmpty ? nil : decoded
+    }
+
+    /// The first value of `attribute` in the game folder's MicrosoftGame.config.
+    private static func config(_ exe: URL, _ attribute: String) -> String? {
+        let folder = exe.deletingLastPathComponent()
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        guard let config = names.first(where: { $0.lowercased() == "microsoftgame.config" }),
+              let text = try? String(contentsOf: folder.appendingPathComponent(config), encoding: .utf8),
+              let range = text.range(of: "\(attribute)=\"")
+        else { return nil }
+        let rest = text[range.upperBound...]
+        guard let end = rest.firstIndex(of: "\"") else { return nil }
+        return String(rest[..<end])
     }
 
     /// Writes the ICO when the logo is newer than the last one. Returns nil when the game has no logo.

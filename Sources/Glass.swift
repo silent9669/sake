@@ -518,7 +518,7 @@ struct LivePanel: View {
                 ForEach(HUDMode.allCases, id: \.self) { Text($0.label).tag($0) }
             }
             .pickerStyle(.segmented)
-            .help("F9 also cycles the overlay while playing.")
+            .help("⌘O also cycles the overlay while playing.")
             if stats.gpuHang {
                 Label("The GPU stopped responding.", systemImage: "exclamationmark.octagon.fill")
                     .foregroundStyle(.orange)

@@ -188,7 +188,7 @@ enum SessionAnalyzer {
                 metal4 = line.contains("D3DM_MTL4=1")
             } else if line.contains("Caused GPU Hang Error") {
                 hang = true
-            } else if line.contains("upload_file_minidump") {
+            } else if line.contains("upload_file_minidump") || line.hasPrefix("wine: signal ") {
                 crashed = true
             }
         }
@@ -313,7 +313,8 @@ enum TuneStep: String, CaseIterable, Codable, Identifiable {
         switch bottleneck {
         case .gpuHang: return [.safeGraphics]
         case .shaders: return [.prewarm]
-        case .gpu: return [.postFX, .scaleBalanced, .distance75, .rayTracingOff, .scalePerformance, .distance50]
+        // Never ray tracing off: the game then skips its lighting passes and the picture goes dark.
+        case .gpu: return [.postFX, .scaleBalanced, .distance75, .scalePerformance, .distance50]
         case .submission: return [.distance75, .submitAhead, .distance50]
         case .onTarget, .notEnoughData: return []
         }
