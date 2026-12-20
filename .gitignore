@@ -1,0 +1,5 @@
+.DS_Store
+*.log
+Sake.app/
+.build/
+dist/

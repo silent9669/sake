@@ -1,0 +1,71 @@
+# Sake
+
+A small native macOS launcher for the community macOS VODKA fork. Named after sake, the wine of Japan.
+
+## Target machine
+
+- Apple M3 Pro, 36 GB unified memory
+- macOS 27.3
+- CrossArch ARM64 Wine: MetalSharp-Wine 15.0 (bundled GPTK 4.0b4 / D3DMetal 4.0b4)
+- VODKA macOS fork: `mathiash98/vodka-macos` quick-start build
+- Series S profile: 720p internal, 1080p output, 30 FPS cap, MetalFX 2x frame generation
+
+## Features
+
+- One-window SwiftUI launcher with Play, Performance, Status, Log and Settings tabs
+- Custom app icon, adjustable accent color, text/icon size (Normal, Large, XL, Huge) and background glow
+- Presets: Balanced, Max FPS, Fast Launch, FSR 4 and Custom
+- Launch options: output size, frame cap, upscaler, pipeline workers, VSync, prewarm, thread QoS,
+  keep awake, perf overlay, keep streamed textures, SDL controllers and stereo audio
+- Auto Setup: checks the dependency list, installs missing libraries (Rosetta, LLVM, LLD, MinGW-w64,
+  Rust toolchain and targets, compiler DLL), builds `vodka.exe` and runs the D3D12 + DXR probe
+- Auto-detects the runtime folder and game folder; both can be picked manually in Settings
+- `./Sake.app/Contents/MacOS/Sake --status` prints a quick readiness report
+
+## Build
+
+```sh
+./build.sh
+open Sake.app
+```
+
+Requires macOS 26+ and Xcode Command Line Tools.
+
+## Runtime requirements
+
+1. The unpacked Xbox Series 1.0.2.1 build, selectable from the app.
+   Required beside `game_scarlett_master.exe`: `MicrosoftGame.config`, `XboxBvhBuilder.dll`,
+   `amd_fidelityfx_loader_xbox.dll`, `libHttpClient.GDK.dll`, `Bink2Scarlett.dll`, `common.rpf`.
+2. The VODKA macOS fork checkout (`start-macos.sh`, `tools/macos/translator.py`) and
+   `MetalSharp-Wine.app` inside it. Found automatically under the home folder or set `SAKE_FORK`.
+3. Xcode Command Line Tools, Homebrew, Rosetta 2, `llvm`, `lld`, `mingw-w64`, `rustup`,
+   Rust toolchain from `rust-toolchain.toml` with the Windows targets.
+4. Verified `d3dcompiler_47.dll` at `~/.cache/vodka-macos/bin/d3dcompiler_47.dll`.
+
+Auto Setup handles the toolchain items through `start-macos.sh --setup-crossarch`.
+
+## Verified on this Mac
+
+Probe passed:
+
+```
+CPU translator: crossarch (VirtualApple @ 2.50GHz)
+4 KiB write watch passed
+D3D12 device created (FL 12_0)
+DXR tier: 1.1
+D3D12 copy, fence and readback passed
+```
+
+## Alternative
+
+`sahib453/WinMac` is a separate native Metal layer that may offer higher FPS. It needs
+Apple's Game Porting Toolkit `.dmg` from developer.apple.com and about an hour for `./setup.sh`.
+Not installed here.
+
+## Upstream
+
+- `https://github.com/mathiash98/vodka-macos`
+- `https://github.com/metalsharp/MetalSharp-Wine`
+- `https://github.com/skuza-oss/vodka`
+
+This repo contains no game files or proprietary binaries.
