@@ -861,6 +861,7 @@ final class LauncherModel: ObservableObject {
     @Published var toolkitVersion = "missing"
     @Published var binaryReady = false
     @Published var fxcReady = false
+    @Published var keysAllowed = false
     @Published var configReady = false
     @Published var probePassed = false
     @Published var gameExecutable: URL?
@@ -945,8 +946,8 @@ final class LauncherModel: ObservableObject {
 
     /// The runtime opens its menu on F10, which a MacBook's top row only sends with fn: send it to the game.
     private func openGameMenu() {
-        guard CGPreflightPostEventAccess() else {
-            CGRequestPostEventAccess()
+        guard AXIsProcessTrusted() || CGPreflightPostEventAccess() else {
+            allowGameKeys()
             appendLog("Allow Sake in System Settings > Privacy & Security > Accessibility, then press ⌘, again.")
             return
         }
@@ -1290,6 +1291,15 @@ final class LauncherModel: ObservableObject {
         binaryReady = fm.isExecutableFile(atPath: paths.binary.path)
         fxcReady = fm.fileExists(atPath: paths.fxc.path)
         configReady = !gamePath.isEmpty && configMatches(gamePath, paths: paths)
+        keysAllowed = AXIsProcessTrusted() || CGPreflightPostEventAccess()
+    }
+
+    /// ⌘, sends F10 to the game, which macOS allows only once Sake is on for Accessibility. Shows the system prompt
+    /// (which adds Sake to that list) and opens the list.
+    func allowGameKeys() {
+        _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
+        CGRequestPostEventAccess()
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
 
     func refreshDependencies() {
@@ -2105,6 +2115,8 @@ final class LauncherModel: ObservableObject {
     /// The game writes its frame-rate lines to its own play log, not to our pipe: follow that file
     /// for the HUD, and keep Sake out of App Nap so it stays responsive while the game has focus.
     private func startGameSession() {
+        refreshStatusSilently()
+        if !keysAllowed { appendLog("⌘, needs Sake allowed under Accessibility: Setup > Allow.") }
         tailStart = Date()
         sessionSettings = settingsSnapshot
         gameActivity = ProcessInfo.processInfo.beginActivity(
@@ -2692,6 +2704,11 @@ struct ContentView: View {
         checks.filter { !$0.ok && $0.title != "D3D12 and DXR probe" && $0.title != "Saved game config" }
     }
 
+    private var keysCheck: ReadinessCheck {
+        ReadinessCheck(ok: model.keysAllowed, title: "⌘, in game",
+                       detail: model.keysAllowed ? "Allowed" : "Allow Sake under Accessibility. Needed again after each Sake update.")
+    }
+
     // MARK: Rows
 
     private func toggle(_ title: String, _ symbol: String, _ keyPath: ReferenceWritableKeyPath<LauncherModel, Bool>,
@@ -2775,6 +2792,15 @@ struct ContentView: View {
             }
             Section("Runtime") {
                 ForEach(checks) { StatusRow(check: $0) }
+                HStack {
+                    StatusRow(check: keysCheck)
+                    if !model.keysAllowed {
+                        Button("Allow…") { model.allowGameKeys() }
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    model.refreshStatusSilently()
+                }
             }
         } right: {
             Section {
