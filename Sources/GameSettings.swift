@@ -105,12 +105,15 @@ enum SettingsCatalog {
         switch tab {
         case .graphics:
             return [
-                SettingGroup(title: "Image quality", items: [.launch(.upscaler), .launch(.renderScale), .game("upscaler_sharpening")]),
-                SettingGroup(title: "Smoothness", items: [.launch(.frameCap), .launch(.vsync), .launch(.frameGeneration)]),
+                SettingGroup(title: "Image quality", items: [.launch(.upscaler), .launch(.renderScale), .game("upscaler_sharpening"),
+                                                             .game("present_filter")]),
+                SettingGroup(title: "Smoothness", items: [.launch(.frameCap), .launch(.vsync), .launch(.frameGeneration),
+                                                          .game("frame_generation_cleanup")]),
                 SettingGroup(title: "Detail", items: [.launch(.rayTracing), .launch(.textureDetail), .launch(.textureMemory),
                                                       .launch(.drawScale), .launch(.crowd), .launch(.traffic)]),
-                SettingGroup(title: "Effects", items: [.game("motion_blur"), .launch(.postFX), .game("vignette"),
-                                                       .game("aim_vignette"), .game("dark_edges"), .game("rain_fix")]),
+                SettingGroup(title: "Effects", items: [.game("motion_blur"), .launch(.postFX), .game("depth_of_field"),
+                                                       .game("heat_haze"), .game("vignette"), .game("aim_vignette"),
+                                                       .game("dark_edges"), .game("rain_fix")]),
             ]
         case .display:
             return [
@@ -124,6 +127,12 @@ enum SettingsCatalog {
             return [
                 SettingGroup(title: "Controller", items: ["left_stick_sensitivity", "left_stick_curve", "right_stick_sensitivity",
                                                           "right_stick_curve"].map(SettingItem.game) + [.launch(.controllers)]),
+                SettingGroup(title: "Mouse and keyboard", items: ["mouse_speed", "aim_speed", "scroll_zoom", "invert_y",
+                                                                  "wheel_invert", "keyboard_driving", "vehicle_auto_center",
+                                                                  "flying", "click_fights"].map(SettingItem.game)),
+                SettingGroup(title: "DualSense", items: ["dualsense_grip", "dualsense_trigger", "dualsense_adaptive",
+                                                         "dualsense_resistance", "dualsense_boost", "dualsense_light",
+                                                         "dualsense_touchpad", "dualsense_audio", "dualsense_gain"].map(SettingItem.game)),
                 SettingGroup(title: "Audio", items: [.launch(.stereo)]),
             ]
         case .advanced:
@@ -226,7 +235,8 @@ struct GameSettingsView: View {
     @State private var query = ""
     @State private var expanded: Set<String> = []
 
-    private var locked: Bool { model.isRunning }
+    /// VODKA reads its options at start only; WinMac takes them live.
+    private var locked: Bool { model.isRunning && model.engine == .vodka }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -400,6 +410,11 @@ struct GameSettingsView: View {
     }
 
     private func available(_ item: SettingItem) -> Bool {
+        if item == .launch(.postFX) { return !store.options.contains { $0.key == "depth_of_field" } }
+        // VODKA-only launch options: WinMac's launch does not take them.
+        let vodkaOnly: [LaunchSetting] = [.controllers, .metalHUD, .nativeHalf, .lightTileFix, .vsync, .textureMemory,
+                                          .textureDetail, .fullscreen, .stereo, .upscaler]
+        if case .launch(let s) = item, vodkaOnly.contains(s) { return model.engine == .vodka }
         guard case .game(let key) = item else { return true }
         return store.options.contains { $0.key == key }
             && SettingsCatalog.visible(key) { k in store.options.first { $0.key == k }?.value ?? "default" }

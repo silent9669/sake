@@ -137,8 +137,9 @@ struct WinMac {
         Edit(file: "crates/winmac-hle/src/modules/gameinput.rs", marker: "fn menu_signal",
              anchor: "/// The host actions held before filtering, including the View + Menu chord.\n",
              replacement: """
-             /// `WINMAC_MENU_SIGNAL=<file>`: a launcher opens or closes the menu by creating the file (a key it could only
-             /// send with macOS's Accessibility permission). Looked for every 100 ms and removed when seen.
+             /// `WINMAC_MENU_SIGNAL=<file>`: a launcher's requests, looked for every 100 ms and removed when read (it
+             /// cannot press F10 without macOS's Accessibility permission). An empty file opens or closes the menu;
+             /// `key = value` lines change options as the menu would, as the settings file writes them.
              fn menu_signal() -> bool {
                  use std::time::{Duration, Instant};
                  static PATH: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
@@ -151,7 +152,19 @@ struct WinMac {
                      return false;
                  }
                  *last = Some(Instant::now());
-                 std::fs::remove_file(path).is_ok()
+                 let Ok(text) = std::fs::read_to_string(path) else {
+                     return false;
+                 };
+                 let _ = std::fs::remove_file(path);
+                 let mut toggle = true;
+                 for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
+                     toggle = false;
+                     let (key, value) = (key.trim(), value.trim());
+                     if !crate::settings::set(key, value) {
+                         tracing::warn!(key, value, "launcher: option not changed");
+                     }
+                 }
+                 toggle
              }
 
              /// The host actions held before filtering, including the View + Menu chord.
@@ -165,6 +178,29 @@ struct WinMac {
                      held |= menu::TOGGLE;
                  }
                  for pad in pads.iter().flatten() {
+
+             """),
+        Edit(file: "crates/winmac-hle/src/settings.rs", marker: "pub(crate) fn set(key: &str, value: &str)",
+             anchor: "fn read_settings(path: &Path) -> std::io::Result<Option<String>> {\n",
+             replacement: """
+             /// Sets option `key` to `value` as the file writes it (`default` too), as the menu would (written to the
+             /// file, in effect at once or on the next start, as the option says). False if nothing matched.
+             pub(crate) fn set(key: &str, value: &str) -> bool {
+                 let mut guard = state();
+                 let Some(s) = guard.as_mut() else {
+                     return false;
+                 };
+                 let Some(o) = s.opts.iter().position(|o| o.def.key == key) else {
+                     return false;
+                 };
+                 let Some(to) = parse(&s.opts[o].def, value) else {
+                     return false;
+                 };
+                 menu::change(s, o, to);
+                 true
+             }
+
+             fn read_settings(path: &Path) -> std::io::Result<Option<String>> {
 
              """),
         Edit(file: "crates/winmac-gpu/src/metal/mod.rs", marker: "        frame_rate_line(now);\n",

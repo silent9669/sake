@@ -674,11 +674,14 @@ final class GameOptionsStore: ObservableObject {
         return [item]
     }
 
+    /// Set while WinMac runs: it owns the file then, and takes each change live (and writes the file itself).
+    var live: ((String, String) -> Void)?
+
     func set(_ key: String, to value: String) {
         guard let i = options.firstIndex(where: { $0.key == key }) else { return }
         options[i].value = value
         lines[options[i].line] = "\(key) = \(value)"
-        save()
+        if let live { live(key, value) } else { save() }
     }
 
     func resetAll() {
@@ -918,6 +921,7 @@ final class LauncherModel: ObservableObject {
 
     let fps = FPSStats()
     private var hud: FPSHUDController?
+    private let quickMenu = QuickMenuController()
     private var metricsBuffer = ""
     private var process: Process?
     private var autoInput: Pipe?
@@ -978,10 +982,9 @@ final class LauncherModel: ObservableObject {
 
     /// The runtime opens its menu on F10, which a MacBook's top row only sends with fn: send it to the game.
     private func openGameMenu() {
-        // WinMac watches a file for it: no key to send, so no Accessibility permission.
+        // WinMac takes requests through a file: no key to send, so no Accessibility permission.
         if engine == .winmac {
-            FileManager.default.createFile(atPath: winmac.menuSignal.path, contents: nil)
-            appendLog("⌘,: opening the game's settings menu.")
+            quickMenu.toggle(model: self)
             return
         }
         guard AXIsProcessTrusted() || CGPreflightPostEventAccess() else {
@@ -1005,6 +1008,15 @@ final class LauncherModel: ObservableObject {
         }
         send(true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { send(false) }
+    }
+
+    var winmacSettingsFile: URL { WinMac.settingsFile(title: "7952987A") }
+
+    /// One option change for WinMac, applied as its menu would. Lines WinMac has not read yet are kept.
+    func changeWinMacOption(_ key: String, _ value: String) {
+        let pending = (try? String(contentsOf: winmac.menuSignal, encoding: .utf8)) ?? ""
+        try? (pending + "\(key) = \(value)\n").write(to: winmac.menuSignal, atomically: true, encoding: .utf8)
+        appendLog("Game setting: \(key) = \(value)")
     }
 
     var accentColor: Color { accent.color }
@@ -1206,6 +1218,11 @@ final class LauncherModel: ObservableObject {
     /// Writes one launch option from the UI: a manual change turns the preset into Custom.
     func setOption<T>(_ keyPath: ReferenceWritableKeyPath<LauncherModel, T>, _ value: T, custom: Bool = true) {
         self[keyPath: keyPath] = value
+        // The two launch options WinMac also has live: the running game follows at once.
+        if isRunning && engine == .winmac {
+            if keyPath == \LauncherModel.frameCap { changeWinMacOption("frame_rate", "\(frameCap)") }
+            if keyPath == \LauncherModel.frameGeneration { changeWinMacOption("frame_generation", frameGeneration == .off ? "off" : "on") }
+        }
         if custom && preset != .custom {
             applyingPreset = true
             preset = .custom
@@ -2303,6 +2320,7 @@ final class LauncherModel: ObservableObject {
         let log = winmac.logs.appendingPathComponent("play-winmac-\(Int(Date().timeIntervalSince1970)).log")
         fps.reset()
         fps.winmac = true
+        gameOptions.live = { [weak self] key, value in self?.changeWinMacOption(key, value) }
         fps.mode = perfOverlay ? .full : .off
         metricsBuffer = ""
         appendLog("Launching \(exe.lastPathComponent) on WinMac \(winmac.version ?? "") with \(preset.rawValue) preset.")
@@ -2384,6 +2402,9 @@ final class LauncherModel: ObservableObject {
         tailHandle = nil
         if let activity = gameActivity { ProcessInfo.processInfo.endActivity(activity) }
         gameActivity = nil
+        quickMenu.close()
+        gameOptions.live = nil
+        gameOptions.load()
         gameOptions.load()
         guard let played = sessionSettings else { return }
         sessionSettings = nil

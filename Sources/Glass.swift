@@ -319,12 +319,14 @@ struct HomeView: View {
                 .labelsHidden()
                 .fixedSize()
             }
-            row("Upscaler", "wand.and.stars") {
-                Picker("Upscaler", selection: option(\.fsr4)) {
-                    ForEach(FSR4Mode.allCases) { Text($0.label).tag($0) }
+            if model.engine == .vodka {
+                row("Upscaler", "wand.and.stars") {
+                    Picker("Upscaler", selection: option(\.fsr4)) {
+                        ForEach(FSR4Mode.allCases) { Text($0.label).tag($0) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
                 }
-                .labelsHidden()
-                .fixedSize()
             }
             row("Ray tracing", "light.beacon.max") {
                 Toggle("Ray tracing", isOn: option(\.rayTracing)).labelsHidden().toggleStyle(.switch)

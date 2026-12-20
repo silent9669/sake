@@ -37,8 +37,9 @@ Game files are not included. Sake never downloads them.
   when the game closes.
 - **DualSense**: read natively, so the button prompts follow the last device used, with grip vibration and
   trigger feel. Other controllers get vibration too.
-- **⌘, opens WinMac's settings menu with no permission:** Sake asks WinMac through a file instead of pressing F10,
-  so there is nothing to allow under Accessibility.
+- **⌘, in game opens Sake's Game Settings** in a Liquid Glass panel over the game: the same page as in Sake, so the
+  two always agree. Changes reach WinMac live through a file (no key press, so no Accessibility permission) and
+  apply as its own menu's would.
 - **The game's name and icon:** the window is titled with the game's own name, and the Dock shows its short name
   and logo instead of "wine".
 - **Live Liquid Glass overlay:** FPS shown and rendered, frame time, 1% low, GPU time and stutters, every second.
