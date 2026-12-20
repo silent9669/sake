@@ -16,7 +16,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 enum LaunchSetting: String {
     case upscaler, renderScale, frameCap, vsync, frameGeneration
     case rayTracing, textureDetail, textureMemory, drawScale, crowd, traffic, postFX
-    case output, fullscreen, overlay, metalHUD, controllers, stereo, lightTileFix
+    case output, fullscreen, overlay, metalHUD, controllers, stereo, lightTileFix, nativeHalf
 
     var label: String {
         switch self {
@@ -36,9 +36,10 @@ enum LaunchSetting: String {
         case .fullscreen: return "Fullscreen"
         case .overlay: return "FPS overlay at launch"
         case .metalHUD: return "Apple Metal HUD"
-        case .controllers: return "SDL controllers"
+        case .controllers: return "PlayStation pads through SDL"
         case .stereo: return "Stereo audio"
         case .lightTileFix: return "Fix lights vanishing in tiles"
+        case .nativeHalf: return "16-bit shader math (experimental)"
         }
     }
 
@@ -60,9 +61,10 @@ enum LaunchSetting: String {
         case .fullscreen: return "Starts borderless fullscreen. Option-Return switches while you play."
         case .overlay: return "Sake's FPS overlay. ⌘O cycles Details, Compact and Hide while you play."
         case .metalHUD: return "Apple's own overlay with GPU time, at the top right of the game."
-        case .controllers: return "Reads controllers through SDL instead of Apple's GameController."
+        case .controllers: return "Off, a DualSense uses the native reader: rumble, adaptive triggers and light bar, plus haptics over USB. On reads it through SDL instead, without those effects. Other controllers always work."
         case .stereo: return "Mixes surround sound down to two channels."
         case .lightTileFix: return "Draws light tiles more carefully so lights do not drop out in squares. Costs some GPU time."
+        case .nativeHalf: return "Runs the game's half-precision shader math natively; Apple GPUs do it twice as fast. The next launch rebuilds the shader cache (a few minutes). Skin, reflections or particles can look slightly different."
         }
     }
 
@@ -72,7 +74,7 @@ enum LaunchSetting: String {
         case .renderScale: return "Auto"
         case .frameCap: return "30 FPS"
         case .vsync, .rayTracing, .overlay, .postFX: return "On"
-        case .frameGeneration, .fullscreen, .metalHUD, .controllers, .stereo, .lightTileFix: return "Off"
+        case .frameGeneration, .fullscreen, .metalHUD, .controllers, .stereo, .lightTileFix, .nativeHalf: return "Off"
         case .textureDetail, .textureMemory, .drawScale, .crowd, .traffic: return "Default"
         case .output: return "1080p"
         }
@@ -128,7 +130,7 @@ enum SettingsCatalog {
             return [
                 SettingGroup(title: "Rendering", items: ["scaling_mode", "taa", "scene_scale", "motion_blur_limit",
                                                          "motion_blur_scale", "sync_interval"].map(SettingItem.game)
-                                                        + [.launch(.lightTileFix)]),
+                                                        + [.launch(.lightTileFix), .launch(.nativeHalf)]),
             ] + GameOptionsStore.untestedCategories.map { name in
                 SettingGroup(title: name, items: [])
             }
@@ -289,14 +291,16 @@ struct GameSettingsView: View {
     }
 
     private func advice(_ report: SessionReport, _ bottleneck: Bottleneck) -> String {
-        let steps = model.suggestions(for: report).map { $0.title.prefix(1).lowercased() + $0.title.dropFirst() }
+        let plan = model.plan(for: report)
+        let steps = plan.steps.map { $0.title.prefix(1).lowercased() + $0.title.dropFirst() }
         let busy = report.frameMs > 0 && bottleneck == .gpu
             ? String(format: "GPU busy %.0f of %.0f ms a frame. ", report.gpuBusyMs, report.frameMs) : ""
         guard let first = steps.first else {
-            if let tune = model.lastTune, tune.date > report.date { return busy + "Settings changed since. Play to measure them." }
+            if let note = plan.note { return busy + note }
             return busy.isEmpty ? bottleneck.detail : busy
         }
-        return busy + "Next: " + first + (steps.count > 1 ? ", then " + steps.dropFirst().joined(separator: ", then ") : "") + "."
+        return busy + "Next: " + first + (steps.count > 1 ? ", then " + steps.dropFirst().joined(separator: ", then ") : "")
+            + ", about \(Int(plan.expected.rounded())) FPS."
     }
 
     // MARK: Right column
@@ -504,6 +508,7 @@ struct GameSettingsView: View {
         case .controllers: toggle(\.sdlController)
         case .stereo: toggle(\.stereoAudio)
         case .lightTileFix: toggle(\.lightTileFix)
+        case .nativeHalf: toggle(\.nativeHalf)
         }
     }
 

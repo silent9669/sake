@@ -25,6 +25,8 @@ struct SessionSettings: Codable, Equatable {
     var asyncCompute: Bool
     var submitAhead: Bool
     var prewarm: Bool
+    /// The game's own options the tuner changes (settings.ini); "default" values are left out.
+    var gameOptions: [String: String]? = nil
 }
 
 enum Bottleneck: String, Codable {
@@ -280,6 +282,18 @@ final class SessionStore: ObservableObject {
 /// One change toward the frame-rate goal, ordered from least to most visible.
 enum TuneStep: String, CaseIterable, Codable, Identifiable {
     case safeGraphics, prewarm, postFX, scaleBalanced, distance75, rayTracingOff, submitAhead, scalePerformance, distance50
+    case shadowsLow, grassHalf
+
+    /// The game options each step writes to settings.ini.
+    static let shadowKeys = ["directional_shadow_quality", "local_shadow_quality", "shadow_grass_shadows", "shadow_soft_shadows"]
+    static let gameKeys = shadowKeys + ["grass_lod"]
+    var gameValues: [String: String] {
+        switch self {
+        case .shadowsLow: return Dictionary(uniqueKeysWithValues: Self.shadowKeys.map { ($0, "low") })
+        case .grassHalf: return ["grass_lod": "0.5"]
+        default: return [:]
+        }
+    }
 
     var id: String { rawValue }
 
@@ -294,6 +308,8 @@ enum TuneStep: String, CaseIterable, Codable, Identifiable {
         case .submitAhead: return "Submit ahead on"
         case .scalePerformance: return "Render scale Performance"
         case .distance50: return "Draw distance and density 50%"
+        case .shadowsLow: return "Shadows low"
+        case .grassHalf: return "Grass detail 50%"
         }
     }
 
@@ -306,6 +322,8 @@ enum TuneStep: String, CaseIterable, Codable, Identifiable {
         case .distance75, .distance50: return "mountain.2"
         case .rayTracingOff: return "light.beacon.max"
         case .submitAhead: return "forward.end"
+        case .shadowsLow: return "shadow"
+        case .grassHalf: return "leaf"
         }
     }
 
@@ -314,7 +332,8 @@ enum TuneStep: String, CaseIterable, Codable, Identifiable {
         case .gpuHang: return [.safeGraphics]
         case .shaders: return [.prewarm]
         // Never ray tracing off: the game then skips its lighting passes and the picture goes dark.
-        case .gpu: return [.postFX, .scaleBalanced, .distance75, .scalePerformance, .distance50]
+        // Most of a frame here is geometry (shadows, grass, distance), not pixels.
+        case .gpu: return [.postFX, .shadowsLow, .grassHalf, .distance75, .scaleBalanced, .distance50, .scalePerformance]
         case .submission: return [.distance75, .submitAhead, .distance50]
         case .onTarget, .notEnoughData: return []
         }
@@ -335,6 +354,8 @@ enum TuneStep: String, CaseIterable, Codable, Identifiable {
         case .submitAhead: return m.submitAhead
         case .scalePerformance: return scale <= 0.501
         case .distance50: return detail <= 0.5
+        case .shadowsLow, .grassHalf:
+            return gameValues.allSatisfy { key, value in m.gameOptions.options.first { $0.key == key }?.value ?? value == value }
         }
     }
 
@@ -350,6 +371,8 @@ enum TuneStep: String, CaseIterable, Codable, Identifiable {
         case .scalePerformance: m.setOption(\.renderScale, .performance)
         case .rayTracingOff: m.setOption(\.rayTracing, false)
         case .submitAhead: m.setOption(\.submitAhead, true)
+        case .shadowsLow, .grassHalf:
+            for (key, value) in gameValues { m.gameOptions.set(key, to: value) }
         case .distance75, .distance50:
             let draw: DrawScaleOption = self == .distance75 ? .p75 : .p50
             let density: DensityOption = self == .distance75 ? .p75 : .p50
@@ -366,4 +389,114 @@ struct TuneRecord: Codable {
     let steps: [TuneStep]
     let previous: SessionSettings
     let automatic: Bool
+}
+
+// MARK: - Tuning model
+
+extension SessionSettings {
+    var scale: Double { (RenderScale(rawValue: renderScale) ?? .auto).factor(for: OutputSize(rawValue: output) ?? .p1080) }
+    var detail: Double { [drawScale, crowdDensity, trafficDensity].map { Double($0) ?? 1 }.max() ?? 1 }
+    /// The settings that change what a session measures; the preset name and frame cap do not.
+    var measured: [String] {
+        [output, String(rayTracing), textureDetail, frameGeneration, graphicsAPI, String(asyncCompute), String(submitAhead),
+         String(scale), String(detail), String(reducedPostFX), gameOptionsKey]
+    }
+
+    var gameOptionsKey: String {
+        (gameOptions ?? [:]).filter { $0.value != "default" }.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+            .joined(separator: ",")
+    }
+
+    func applying(_ step: TuneStep) -> SessionSettings {
+        var s = self
+        switch step {
+        case .scaleBalanced, .scalePerformance:
+            let target = step == .scaleBalanced ? RenderScale.balanced : .performance
+            if Double(target.rawValue)! < scale { s.renderScale = target.rawValue }
+        case .distance75, .distance50:
+            let target = step == .distance75 ? "0.75" : "0.5"
+            for path in [\SessionSettings.drawScale, \.crowdDensity, \.trafficDensity]
+            where (Double(s[keyPath: path]) ?? 1) > Double(target)! { s[keyPath: path] = target }
+        case .postFX: s.reducedPostFX = true
+        case .submitAhead: s.submitAhead = true
+        case .shadowsLow, .grassHalf: s.gameOptions = (s.gameOptions ?? [:]).merging(step.gameValues) { $1 }
+        case .safeGraphics, .prewarm, .rayTracingOff: break
+        }
+        return s
+    }
+}
+
+/// What one change does to frame rate on this Mac. Starts from typical values and switches to this Mac's own
+/// result once two sessions differ in that setting alone.
+struct TuneModel {
+    /// Share of a GPU-limited frame that grows with the number of rendered pixels. An M3 Pro measured about 0.15
+    /// (19.7 FPS at 1280x720, 19.8 at 960x540): the frame is mostly geometry, so start low.
+    var pixelShare = 0.3
+    /// Frame-rate gain for each 25% less draw distance and density.
+    var detailGain = 1.06
+    var postFXGain = 1.03
+    var shadowGain = 1.05
+    var grassGain = 1.04
+    var learned: [String] = []
+
+    init(from reports: [SessionReport]) {
+        // Capped sessions hide what the GPU could do, ray tracing off skips the game's lighting, crashes end early.
+        let usable = reports.filter {
+            guard let s = $0.settings else { return false }
+            return s.rayTracing && !$0.crashed && !$0.gpuHang && $0.gameplaySeconds >= 120
+                && $0.realFPS < Double(s.frameCap) * 0.95
+        }
+        var shares: [Double] = [], details: [Double] = [], posts: [Double] = [], shadows: [Double] = [], grass: [Double] = []
+        for (i, a) in usable.enumerated() {
+            for b in usable.dropFirst(i + 1) {
+                guard let sa = a.settings, let sb = b.settings else { continue }
+                let differ = zip(sa.measured, sb.measured).enumerated().filter { $0.element.0 != $0.element.1 }.map(\.offset)
+                let q = b.realFPS / a.realFPS
+                switch differ {
+                case [7]: shares.append((1 / q - 1) / (pow(sb.scale / sa.scale, 2) - 1))
+                case [8]: details.append(pow(q, 0.25 / (sa.detail - sb.detail)))
+                case [9]: posts.append(sb.reducedPostFX ? q : 1 / q)
+                case [10]:
+                    let a = sa.gameOptions ?? [:], b = sb.gameOptions ?? [:]
+                    let keys = Set(a.keys).union(b.keys).filter { (a[$0] ?? "default") != (b[$0] ?? "default") }
+                    let lowered = keys.allSatisfy { (b[$0] ?? "default") != "default" }
+                    if keys.isSubset(of: TuneStep.shadowKeys) { shadows.append(lowered ? q : 1 / q) }
+                    if keys == ["grass_lod"] { grass.append(lowered ? q : 1 / q) }
+                default: break
+                }
+            }
+        }
+        func mean(_ v: [Double]) -> Double { v.reduce(0, +) / Double(v.count) }
+        if !shares.isEmpty { pixelShare = min(max(mean(shares), 0.1), 0.95); learned.append("render scale") }
+        if !details.isEmpty { detailGain = min(max(mean(details), 1), 1.3); learned.append("draw distance") }
+        if !posts.isEmpty { postFXGain = min(max(mean(posts), 1), 1.2); learned.append("post-processing") }
+        if !shadows.isEmpty { shadowGain = min(max(mean(shadows), 1), 1.4); learned.append("shadows") }
+        if !grass.isEmpty { grassGain = min(max(mean(grass), 1), 1.3); learned.append("grass") }
+    }
+
+    /// Expected frame-rate ratio from `step` on top of `s`.
+    func gain(_ step: TuneStep, on s: SessionSettings, gpuLimited: Bool) -> Double {
+        let after = s.applying(step)
+        switch step {
+        case .scaleBalanced, .scalePerformance:
+            let share = gpuLimited ? pixelShare : pixelShare * 0.4
+            return 1 / (1 - share + share * pow(after.scale / s.scale, 2))
+        case .distance75, .distance50: return pow(detailGain, (s.detail - after.detail) / 0.25)
+        case .postFX: return after.reducedPostFX != s.reducedPostFX ? postFXGain : 1
+        case .submitAhead: return after.submitAhead != s.submitAhead && !gpuLimited ? 1.03 : 1
+        case .shadowsLow: return after.gameOptionsKey != s.gameOptionsKey ? shadowGain : 1
+        case .grassHalf: return after.gameOptionsKey != s.gameOptionsKey ? grassGain : 1
+        case .safeGraphics, .prewarm, .rayTracingOff: return 1
+        }
+    }
+}
+
+/// The changes Sake suggests after a session, and what they should give.
+struct TunePlan {
+    var steps: [TuneStep] = []
+    var expected: Double = 0
+    var reachable = true
+    /// The last tuning gained too little: undo it rather than trade more picture.
+    var undo = false
+    var note: String?
 }

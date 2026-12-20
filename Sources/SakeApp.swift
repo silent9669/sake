@@ -55,6 +55,7 @@ struct RuntimePaths {
         fork.appendingPathComponent("MetalSharp-Wine.app/Contents/share/metalsharp/runtime/d3dmetal-gptk4-beta4")
     }
     var fxc: URL { cache.appendingPathComponent("bin/d3dcompiler_47.dll") }
+    var sdl: URL { cache.appendingPathComponent("bin/SDL3.dll") }
     var playLogs: URL { cache.appendingPathComponent("translator-comparison/.play/crossarch") }
 }
 
@@ -114,6 +115,9 @@ func runtimeIsCurrent(_ fork: URL) -> Bool {
 
 let wineArchiveURL = "https://github.com/metalsharp/MetalSharp-Wine/releases/download/v15.0/MetalSharp-Wine-15.0-arm64.zip"
 let wineArchiveSHA256 = "c2b65452380dd50d2d62070a2a8423149a654b9fb319d5901d19bde6b846ae24"
+/// The SDL3 build and DLL checksum the runtime's own downloader pins (scripts/get-runtimes.ps1).
+let sdlArchiveURL = "https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip"
+let sdlSHA256 = "66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40"
 let fxcURL = "https://raw.githubusercontent.com/mozilla/fxc2/807d26f4e4e9e9d0d0d6c1e05493b28eafb20e91/dll/d3dcompiler_47.dll"
 
 func missingGameFiles(at exe: URL) -> [String] {
@@ -845,6 +849,7 @@ final class LauncherModel: ObservableObject {
     @Published var pipelineWorkers: String = ""
     @Published var streamedTextures: Bool = false
     @Published var sdlController: Bool = false
+    @Published var nativeHalf: Bool = false
     @Published var stereoAudio: Bool = false
     @Published var uiScale: Double = UIScale.large.rawValue
     @Published var accent: AccentTheme = .blue
@@ -947,13 +952,21 @@ final class LauncherModel: ObservableObject {
         }
         guard let game = NSWorkspace.shared.runningApplications.first(where: {
             $0.bundleIdentifier == "com.metalsharp.wine" && $0.activationPolicy == .regular
-        }) else { return }
-        let source = CGEventSource(stateID: .hidSystemState)
-        for down in [true, false] {
-            guard let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_F10), keyDown: down) else { continue }
-            event.flags = []
-            event.postToPid(game.processIdentifier)
+        }) else {
+            appendLog("⌘,: the game window was not found.")
+            return
         }
+        appendLog("⌘,: opening the game's settings menu.")
+        // The runtime reads the keyboard once a frame: hold F10 for several frames so it sees the press.
+        let pid = game.processIdentifier
+        func send(_ down: Bool) {
+            guard let event = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState),
+                                      virtualKey: CGKeyCode(kVK_F10), keyDown: down) else { return }
+            event.flags = []
+            event.postToPid(pid)
+        }
+        send(true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { send(false) }
     }
 
     var accentColor: Color { accent.color }
@@ -1014,6 +1027,7 @@ final class LauncherModel: ObservableObject {
         lastTune = d.data(forKey: "lastTune").flatMap { try? JSONDecoder().decode(TuneRecord.self, from: $0) }
         streamedTextures = d.object(forKey: "streamedTextures") as? Bool ?? false
         sdlController = d.object(forKey: "sdlController") as? Bool ?? false
+        nativeHalf = d.object(forKey: "nativeHalf") as? Bool ?? false
         stereoAudio = d.object(forKey: "stereoAudio") as? Bool ?? false
         uiScale = d.object(forKey: "uiScale") as? Double ?? UIScale.large.rawValue
         accent = d.string(forKey: "accent").flatMap(AccentTheme.init(rawValue:)) ?? .blue
@@ -1060,6 +1074,7 @@ final class LauncherModel: ObservableObject {
         d.set(pipelineWorkers, forKey: "pipelineWorkers")
         d.set(streamedTextures, forKey: "streamedTextures")
         d.set(sdlController, forKey: "sdlController")
+        d.set(nativeHalf, forKey: "nativeHalf")
         d.set(stereoAudio, forKey: "stereoAudio")
         d.set(uiScale, forKey: "uiScale")
         d.set(accent.rawValue, forKey: "accent")
@@ -1073,7 +1088,7 @@ final class LauncherModel: ObservableObject {
                     "keepAwake", "frameCap", "perfOverlay", "frameGeneration", "textureDetail",
                     "drawScale", "crowdDensity", "trafficDensity", "graphicsAPI", "rayTracing",
                     "framePriority", "reducedPostFX", "renderScale", "asyncCompute", "submitAhead", "autoTune", "lastTune", "fullscreen", "metalHUD", "textureMemory", "lightTileFix", "skipLateGeometry", "pipelineWorkers", "streamedTextures",
-                    "sdlController", "stereoAudio", "uiScale", "accent", "appearance",
+                    "sdlController", "nativeHalf", "stereoAudio", "uiScale", "accent", "appearance",
                     "backgroundGlow", "probePassed"] {
             d.removeObject(forKey: key)
         }
@@ -1152,7 +1167,10 @@ final class LauncherModel: ObservableObject {
                         textureDetail: textureDetail.rawValue, drawScale: drawScale.rawValue,
                         crowdDensity: crowdDensity.rawValue, trafficDensity: trafficDensity.rawValue,
                         frameGeneration: frameGeneration.rawValue, graphicsAPI: graphicsAPI.rawValue,
-                        asyncCompute: asyncCompute, submitAhead: submitAhead, prewarm: prewarm)
+                        asyncCompute: asyncCompute, submitAhead: submitAhead, prewarm: prewarm,
+                        gameOptions: Dictionary(uniqueKeysWithValues: TuneStep.gameKeys.compactMap { key in
+                            gameOptions.options.first { $0.key == key }.map { (key, $0.value) }
+                        }))
     }
 
     func restore(_ s: SessionSettings) {
@@ -1173,19 +1191,63 @@ final class LauncherModel: ObservableObject {
         asyncCompute = s.asyncCompute
         submitAhead = s.submitAhead
         prewarm = s.prewarm
+        for key in TuneStep.gameKeys where gameOptions.options.contains(where: { $0.key == key }) {
+            gameOptions.set(key, to: s.gameOptions?[key] ?? "default")
+        }
         saveSettings()
     }
 
-    /// Steps toward the frame-rate goal for a session, sized by how far below the goal it ran.
-    /// Nothing once settings were tuned after that session: the next session measures them first.
-    func suggestions(for report: SessionReport) -> [TuneStep] {
-        if let tune = lastTune, tune.date > report.date { return [] }
+    /// The fewest changes expected to reach the goal, predicted with what this Mac's sessions showed.
+    /// Nothing while the settings differ from the session's: the next session measures them first.
+    func plan(for report: SessionReport) -> TunePlan {
+        var plan = TunePlan(expected: report.realFPS)
+        let now = settingsSnapshot
+        if let played = report.settings, played.measured != now.measured {
+            plan.note = "Settings changed since. Play to measure them."
+            return plan
+        }
+        if let tune = lastTune, tune.date > report.date {
+            plan.note = "Settings changed since. Play to measure them."
+            return plan
+        }
+        if let tune = lastTune, let before = sessions.reports.first(where: { $0.date < tune.date && $0.gameplaySeconds >= 45 }),
+           before.realFPS > 0 {
+            let change = Int(((report.realFPS / before.realFPS - 1) * 100).rounded())
+            if change < 3 {
+                plan.undo = true
+                plan.note = "The last changes \(change < 0 ? "cost \(-change)%" : "added only \(change)%") FPS. Undo them to get the picture back."
+                return plan
+            }
+            plan.note = "The last changes added \(change)% FPS."
+        }
         let bottleneck = report.bottleneck(goal: frameCap)
         let pending = TuneStep.ladder(for: bottleneck).filter { !$0.isApplied(self) }
-        guard bottleneck == .gpu || bottleneck == .submission else { return Array(pending.prefix(1)) }
-        let ratio = Double(frameCap) / max(report.realFPS, 1)
-        return Array(pending.prefix(ratio > 1.6 ? 3 : ratio > 1.2 ? 2 : 1))
+        guard bottleneck == .gpu || bottleneck == .submission else {
+            plan.steps = Array(pending.prefix(1))
+            return plan
+        }
+        let model = TuneModel(from: sessions.reports)
+        let gpu = bottleneck == .gpu
+        let goal = Double(frameCap) * 0.97
+        let best = pending.reduce((report.realFPS, now)) { acc, step in
+            (acc.0 * model.gain(step, on: acc.1, gpuLimited: gpu), acc.1.applying(step))
+        }.0
+        plan.reachable = best >= goal
+        var fps = report.realFPS
+        var settings = now
+        for step in pending where fps < goal {
+            let gain = model.gain(step, on: settings, gpuLimited: gpu)
+            // Out of reach, a change has to be worth its cost to the picture.
+            guard gain >= (plan.reachable ? 1.015 : 1.04) else { continue }
+            fps *= gain
+            settings = settings.applying(step)
+            plan.steps.append(step)
+        }
+        plan.expected = fps
+        return plan
     }
+
+    func suggestions(for report: SessionReport) -> [TuneStep] { plan(for: report).steps }
 
     func applyTuning(_ steps: [TuneStep], automatic: Bool = false) {
         guard !steps.isEmpty else { return }
@@ -1266,6 +1328,8 @@ final class LauncherModel: ObservableObject {
             ToolCheck(id: "rustup", name: "Rustup", ok: rustup != nil, detail: rustup == nil ? "brew install rustup" : "installed"),
             ToolCheck(id: "rust", name: "Rust \(channel) targets", ok: rustOK, detail: rustDetail),
             ToolCheck(id: "fxc", name: "d3dcompiler_47.dll", ok: fxc, detail: fxc ? "verified" : "fetched by Fetch"),
+            ToolCheck(id: "sdl", name: "SDL3 (controllers)", ok: fm.fileExists(atPath: paths.sdl.path),
+                      detail: fm.fileExists(atPath: paths.sdl.path) ? "verified" : "fetched by Fetch"),
             ToolCheck(id: "wine", name: "MetalSharp-Wine", ok: wine, detail: wine ? "arm64" : "fetched by Fetch"),
             ToolCheck(id: "gptk", name: "D3DMetal GPTK", ok: gptk != "missing", detail: "D3DMetal \(gptk)"),
             ToolCheck(id: "binary", name: "vodka.exe build", ok: binary, detail: binary ? "built" : "run Auto Setup"),
@@ -1862,6 +1926,14 @@ final class LauncherModel: ObservableObject {
                 exit 1
             fi
         fi
+        if [ ! -f "$CACHE/bin/SDL3.dll" ]; then
+            echo "Downloading SDL3 for PlayStation controllers..."
+            mkdir -p "$CACHE/bin"
+            curl -fL --retry 3 -s -o "$TMP/sdl.zip" "\(sdlArchiveURL)"
+            unzip -o -q "$TMP/sdl.zip" SDL3.dll -d "$TMP"
+            verify_sha "$TMP/SDL3.dll" "\(sdlSHA256)"
+            mv "$TMP/SDL3.dll" "$CACHE/bin/SDL3.dll"
+        fi
         export PATH="/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/opt/homebrew/opt/llvm/bin:$HOME/.cargo/bin:$PATH"
         if [ ! -f /Library/Apple/usr/share/rosetta/rosetta ] && [ ! -d /Library/Apple/usr/libexec/oah ]; then
             echo "Installing Rosetta 2..."
@@ -1975,7 +2047,16 @@ final class LauncherModel: ObservableObject {
         env["LARP_FRAME_RATE"] = String(frameCap)
         if !pipelineWorkers.isEmpty { env["LARP_PIPELINE_WORKERS"] = pipelineWorkers }
         if streamedTextures { env["LARP_STREAMED_DISCARD"] = "0" }
-        if sdlController { env["LARP_DS_SDL"] = "1" }
+        // SDL3.dll beside the private vodka.exe (LARP_SDL_PATH would change the shader cache's identity) reads
+        // controllers XInput misses. PlayStation pads stay on the native reader for rumble, triggers and light bar
+        // unless the SDL switch moves them.
+        if FileManager.default.fileExists(atPath: paths.sdl.path) {
+            let bin = paths.playLogs.appendingPathComponent("bin")
+            try? FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+            try? FileManager.default.removeItem(at: bin.appendingPathComponent("SDL3.dll"))
+            try? FileManager.default.copyItem(at: paths.sdl, to: bin.appendingPathComponent("SDL3.dll"))
+            if sdlController { env["LARP_DS_SDL"] = "1" }
+        }
         if stereoAudio { env["LARP_MACOS_STEREO"] = "1" }
         var runtime: [String: String] = [
             "D3DM_MTL4": graphicsAPI == .metal4 ? "1" : "0",
@@ -2000,6 +2081,7 @@ final class LauncherModel: ObservableObject {
         if metalHUD { runtime["MTL_HUD_ENABLED"] = "1" }
         if !textureMemory.isEmpty { runtime["LARP_KEPT_MIPS_MB"] = textureMemory }
         if lightTileFix { runtime["LARP_CONSERVATIVE"] = "3" }
+        if nativeHalf { runtime["LARP_MACOS_NATIVE_F16"] = "1" }
         if skipLateGeometry { runtime["LARP_WAIT_PIPELINES"] = "0" }
         if submitAhead { runtime["LARP_SUBMIT_AHEAD"] = "1" }
         if textureDetail != .standard { runtime["LARP_TEXTURE_DETAIL"] = textureDetail.rawValue }
@@ -2048,7 +2130,9 @@ final class LauncherModel: ObservableObject {
         sessions.scan(paths.playLogs, settings: played, since: tailStart) { [weak self] made in
             guard let self, let report = made.first else { return }
             self.appendLog("Session: \(Int(report.realFPS.rounded())) FPS in gameplay, \(report.bottleneck(goal: self.frameCap).title).")
-            if self.autoTune { self.applyTuning(self.suggestions(for: report), automatic: true) }
+            guard self.autoTune else { return }
+            let plan = self.plan(for: report)
+            if plan.undo { self.undoTuning() } else { self.applyTuning(plan.steps, automatic: true) }
         }
     }
 

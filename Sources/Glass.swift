@@ -395,10 +395,17 @@ struct SuggestionsBlock: View {
     let report: SessionReport
 
     var body: some View {
-        let steps = model.suggestions(for: report)
+        let plan = model.plan(for: report)
+        let steps = plan.steps
         VStack(alignment: .leading, spacing: 10) {
+            if let note = plan.note {
+                Label(note, systemImage: plan.undo ? "arrow.uturn.backward.circle" : "info.circle")
+                    .foregroundStyle(plan.undo ? Color.orange : Color.secondary)
+            }
             if !steps.isEmpty {
-                Text("Suggested for \(model.frameCap) FPS")
+                Text(plan.reachable
+                     ? "Suggested for \(model.frameCap) FPS, expect about \(Int(plan.expected.rounded()))"
+                     : "\(model.frameCap) FPS is out of reach here. These get about \(Int(plan.expected.rounded()))")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
                 ForEach(steps) { step in
@@ -420,9 +427,8 @@ struct SuggestionsBlock: View {
                         .foregroundStyle(.secondary)
                         .help(tune.steps.map(\.title).joined(separator: "\n"))
                     Spacer()
-                    Button("Undo") { withAnimation(.smooth) { model.undoTuning() } }
-                        .buttonStyle(.glass)
-                        .disabled(model.isRunning)
+                    let undo = Button("Undo") { withAnimation(.smooth) { model.undoTuning() } }.disabled(model.isRunning)
+                    if plan.undo { undo.buttonStyle(.glassProminent) } else { undo.buttonStyle(.glass) }
                 }
             }
             Toggle("Tune automatically after each session", isOn: Binding(

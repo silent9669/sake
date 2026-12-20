@@ -8,7 +8,7 @@ the frame rate you want.
 
 ## Install
 
-1. Download `Sake-0.8.2.dmg` from [Releases](https://github.com/silent9669/sake/releases/latest) and drag
+1. Download `Sake-0.8.3.dmg` from [Releases](https://github.com/silent9669/sake/releases/latest) and drag
    **Sake** to **Applications**. A zip is attached too.
 2. First launch only: open Sake, click **Done** when macOS says it cannot verify the app, then go to
    **System Settings → Privacy & Security → Open Anyway**.
@@ -36,8 +36,13 @@ Game files are not included. Sake never downloads them.
 
 - Each play log becomes a report after you quit: gameplay FPS, 1% low, stutters, worst hitch, GPU busy time,
   submission wait, draws per frame and free memory, with an FPS-over-time chart.
-- Sake names the bottleneck (GPU, submission, shader stutter or GPU hang) and suggests the next changes toward
-  your goal. The more FPS you are short of the goal, the more changes it suggests.
+- Sake names the bottleneck (GPU, submission, shader stutter or GPU hang) and suggests the fewest changes
+  expected to reach your goal, with the FPS they should give. When the goal is out of reach on your Mac it says
+  so and keeps only changes worth their cost to the picture. Ray tracing stays on.
+- Besides launch settings, the tuner can lower the game's own shadow and grass detail, where most of a frame
+  goes on Apple GPUs.
+- Predictions start from typical values and switch to your Mac's own results once two sessions differ in one
+  setting. After a tuning, the next session checks it: if it gained under 3%, Sake suggests undoing it.
 - **Apply** and **Undo** take one click, or turn on **Tune automatically after each session**.
 - Generated frames don't count toward the goal, so frame generation can't hide a slow GPU.
 
@@ -52,7 +57,11 @@ Game files are not included. Sake never downloads them.
 - Launch settings (upscaler, render scale, ray tracing, detail, output) and the game's own options file, the one
   F10 edits in game, live side by side. Rows that need another option, such as HDR brightness, appear only
   when that option is on.
-- The 81 untested engine overrides sit in closed groups on **Advanced**.
+- The 81 untested engine overrides sit in closed groups on **Advanced**, next to **16-bit shader math**: an
+  experiment that runs the game's half-precision math natively on the Apple GPU.
+- Controllers: keyboard, mouse and controller work together and the game's prompts follow the last one used.
+  A DualSense gets rumble, adaptive triggers and light bar (and haptics over USB). Sake adds SDL3 so other
+  controllers XInput misses work too.
 - **Performance** keeps the technical switches: Metal 3 or 4, async compute, submit ahead, thread priority,
   pipeline workers, shader prewarm, skipping geometry that is still compiling.
 
