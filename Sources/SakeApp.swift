@@ -63,6 +63,11 @@ let requiredGameFiles = [
     "common.rpf"
 ]
 
+let fxcSHA256 = "4432bbd1a390874f3f0a503d45cc48d346abc3a8c0213c289f4b615bf0ee84f3"
+let forkArchiveURL = "https://github.com/mathiash98/vodka-macos/archive/refs/heads/main.tar.gz"
+let wineArchiveURL = "https://github.com/metalsharp/MetalSharp-Wine/releases/download/v15.0/MetalSharp-Wine-15.0-arm64.zip"
+let fxcURL = "https://raw.githubusercontent.com/mozilla/fxc2/807d26f4e4e9e9d0d0d6c1e05493b28eafb20e91/dll/d3dcompiler_47.dll"
+
 func missingGameFiles(at exe: URL) -> [String] {
     let dir = exe.deletingLastPathComponent()
     return requiredGameFiles.filter { !FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).path) }
@@ -150,10 +155,11 @@ func rustChannel(_ paths: RuntimePaths) -> String {
     return "1.98.1"
 }
 
-// MARK: - Settings
+func shellQuoted(_ value: String) -> String {
+    "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+}
 
-let accentDefaultsKey = "accent"
-let uiScaleDefaultsKey = "uiScale"
+// MARK: - Settings
 
 enum Preset: String, CaseIterable, Identifiable {
     case balanced = "Balanced"
@@ -193,32 +199,48 @@ enum FSR4Mode: String, CaseIterable, Identifiable {
 }
 
 enum AccentTheme: String, CaseIterable, Identifiable {
-    case sun = "Orange"
-    case cyan = "Cyan"
-    case gold = "Gold"
+    case blue = "Blue"
+    case purple = "Purple"
     case pink = "Pink"
+    case orange = "Orange"
     case green = "Green"
-    case violet = "Violet"
+    case graphite = "Graphite"
 
     var id: String { rawValue }
 
     var color: Color {
         switch self {
-        case .sun: return .orange
-        case .cyan: return .cyan
-        case .gold: return Color(red: 0.96, green: 0.76, blue: 0.30)
+        case .blue: return Color.accentColor
+        case .purple: return .purple
         case .pink: return .pink
+        case .orange: return .orange
         case .green: return .green
-        case .violet: return .purple
+        case .graphite: return .gray
+        }
+    }
+}
+
+enum AppearanceMode: String, CaseIterable, Identifiable {
+    case system = "System"
+    case light = "Light"
+    case dark = "Dark"
+
+    var id: String { rawValue }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
         }
     }
 }
 
 enum UIScale: Double, CaseIterable, Identifiable {
     case normal = 1.0
-    case large = 1.15
-    case extraLarge = 1.3
-    case huge = 1.45
+    case large = 1.12
+    case extraLarge = 1.25
+    case huge = 1.4
 
     var id: Double { rawValue }
 
@@ -261,8 +283,8 @@ final class LauncherModel: ObservableObject {
     @Published var sdlController: Bool = false
     @Published var stereoAudio: Bool = false
     @Published var uiScale: Double = UIScale.large.rawValue
-    @Published var accent: AccentTheme = .sun
-    @Published var backgroundGlow: Bool = true
+    @Published var accent: AccentTheme = .blue
+    @Published var appearance: AppearanceMode = .system
 
     @Published var forkReady = false
     @Published var wineReady = false
@@ -305,7 +327,7 @@ final class LauncherModel: ObservableObject {
     }
 
     var statusSummary: String {
-        if !forkReady { return "Runtime folder missing" }
+        if !forkReady { return "Runtime not installed" }
         if !wineReady { return "MetalSharp-Wine missing" }
         if toolkitVersion == "missing" { return "GPTK missing" }
         if !binaryReady { return "vodka.exe not built" }
@@ -333,9 +355,9 @@ final class LauncherModel: ObservableObject {
         streamedTextures = d.object(forKey: "streamedTextures") as? Bool ?? false
         sdlController = d.object(forKey: "sdlController") as? Bool ?? false
         stereoAudio = d.object(forKey: "stereoAudio") as? Bool ?? false
-        uiScale = d.object(forKey: uiScaleDefaultsKey) as? Double ?? UIScale.large.rawValue
-        accent = d.string(forKey: accentDefaultsKey).flatMap(AccentTheme.init(rawValue:)) ?? .sun
-        backgroundGlow = d.object(forKey: "backgroundGlow") as? Bool ?? true
+        uiScale = d.object(forKey: "uiScale") as? Double ?? UIScale.large.rawValue
+        accent = d.string(forKey: "accent").flatMap(AccentTheme.init(rawValue:)) ?? .blue
+        appearance = d.string(forKey: "appearance").flatMap(AppearanceMode.init(rawValue:)) ?? .system
         let workers = d.string(forKey: "pipelineWorkers") ?? ""
         pipelineWorkers = ["", "low", "medium", "high", "max"].contains(workers) ? workers : ""
         applyingPreset = true
@@ -360,9 +382,9 @@ final class LauncherModel: ObservableObject {
         d.set(streamedTextures, forKey: "streamedTextures")
         d.set(sdlController, forKey: "sdlController")
         d.set(stereoAudio, forKey: "stereoAudio")
-        d.set(uiScale, forKey: uiScaleDefaultsKey)
-        d.set(accent.rawValue, forKey: accentDefaultsKey)
-        d.set(backgroundGlow, forKey: "backgroundGlow")
+        d.set(uiScale, forKey: "uiScale")
+        d.set(accent.rawValue, forKey: "accent")
+        d.set(appearance.rawValue, forKey: "appearance")
         d.set(probePassed, forKey: "probePassed")
     }
 
@@ -370,7 +392,7 @@ final class LauncherModel: ObservableObject {
         let d = UserDefaults.standard
         for key in ["gamePath", "forkPath", "preset", "output", "vsync", "prewarm", "fsr4", "threadQoS",
                     "keepAwake", "frameCap", "perfOverlay", "pipelineWorkers", "streamedTextures",
-                    "sdlController", "stereoAudio", uiScaleDefaultsKey, accentDefaultsKey,
+                    "sdlController", "stereoAudio", "uiScale", "accent", "appearance",
                     "backgroundGlow", "probePassed"] {
             d.removeObject(forKey: key)
         }
@@ -446,15 +468,15 @@ final class LauncherModel: ObservableObject {
         let binary = fm.isExecutableFile(atPath: paths.binary.path)
         dependencies = [
             ToolCheck(id: "xcode", name: "Xcode Command Line Tools", ok: xcode, detail: xcode ? "installed" : "xcode-select --install"),
-            ToolCheck(id: "rosetta", name: "Rosetta 2", ok: rosetta, detail: rosetta ? "installed" : "installed by setup"),
+            ToolCheck(id: "rosetta", name: "Rosetta 2", ok: rosetta, detail: rosetta ? "installed" : "fetched by Fetch"),
             ToolCheck(id: "brew", name: "Homebrew", ok: brew != nil, detail: brew == nil ? "brew.sh" : "arm64"),
             ToolCheck(id: "llvm", name: "LLVM compiler", ok: llvm, detail: llvm ? "Homebrew" : "brew install llvm"),
             ToolCheck(id: "lld", name: "LLD linker", ok: lld, detail: lld ? "Homebrew" : "brew install lld"),
             ToolCheck(id: "mingw", name: "MinGW-w64", ok: mingw, detail: mingw ? "Homebrew" : "brew install mingw-w64"),
             ToolCheck(id: "rustup", name: "Rustup", ok: rustup != nil, detail: rustup == nil ? "brew install rustup" : "installed"),
             ToolCheck(id: "rust", name: "Rust \(channel) targets", ok: rustOK, detail: rustDetail),
-            ToolCheck(id: "fxc", name: "d3dcompiler_47.dll", ok: fxc, detail: fxc ? "verified" : "fetched by setup"),
-            ToolCheck(id: "wine", name: "MetalSharp-Wine", ok: wine, detail: wine ? "arm64" : "missing"),
+            ToolCheck(id: "fxc", name: "d3dcompiler_47.dll", ok: fxc, detail: fxc ? "verified" : "fetched by Fetch"),
+            ToolCheck(id: "wine", name: "MetalSharp-Wine", ok: wine, detail: wine ? "arm64" : "fetched by Fetch"),
             ToolCheck(id: "gptk", name: "D3DMetal GPTK", ok: gptk != "missing", detail: "D3DMetal \(gptk)"),
             ToolCheck(id: "binary", name: "vodka.exe build", ok: binary, detail: binary ? "built" : "run Auto Setup"),
         ]
@@ -581,7 +603,9 @@ final class LauncherModel: ObservableObject {
             proc.executableURL = executable
             proc.arguments = arguments
         }
-        proc.currentDirectoryURL = paths.fork
+        if FileManager.default.fileExists(atPath: paths.fork.path) {
+            proc.currentDirectoryURL = paths.fork
+        }
         proc.environment = environment ?? baseEnvironment()
         let pipe = Pipe()
         proc.standardOutput = pipe
@@ -630,6 +654,28 @@ final class LauncherModel: ObservableObject {
         }
     }
 
+    private func capture(executable: String, arguments: [String]) -> String {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = arguments
+        if FileManager.default.fileExists(atPath: paths.fork.path) {
+            proc.currentDirectoryURL = paths.fork
+        }
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = pipe
+        proc.standardInput = FileHandle.nullDevice
+        do {
+            try proc.run()
+        } catch {
+            return "Failed to run \(executable): \(error.localizedDescription)"
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        let output = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return proc.terminationStatus == 0 ? output : "[exit \(proc.terminationStatus)]\n\(output)"
+    }
+
     // MARK: Actions
 
     func runProbe() {
@@ -653,9 +699,103 @@ final class LauncherModel: ObservableObject {
         }
     }
 
+    func fetchDependencies() {
+        guard !isBusy, !isRunning else { return }
+        let targetFork: URL
+        if forkReady || !forkPath.isEmpty {
+            targetFork = paths.fork
+        } else {
+            targetFork = paths.home.appendingPathComponent("Sake/Runtime/vodka-macos-crossarch-quick-start")
+        }
+        let fork = shellQuoted(targetFork.path)
+        let cache = shellQuoted(paths.cache.path)
+        let script = """
+        set -eu
+        FORK=\(fork)
+        CACHE=\(cache)
+        TMP="$(mktemp -d)"
+        trap 'rm -rf "$TMP"' EXIT
+        if [ ! -x "$FORK/start-macos.sh" ] || [ ! -f "$FORK/tools/macos/translator.py" ]; then
+            echo "Downloading runtime fork..."
+            mkdir -p "$(dirname "$FORK")"
+            curl -fL --retry 3 --progress-bar -o "$TMP/fork.tar.gz" "\(forkArchiveURL)"
+            mkdir -p "$TMP/fork"
+            tar -xzf "$TMP/fork.tar.gz" -C "$TMP/fork"
+            SRC="$(find "$TMP/fork" -maxdepth 1 -mindepth 1 -type d | head -n 1)"
+            [ -n "$SRC" ]
+            rm -rf "$FORK"
+            mv "$SRC" "$FORK"
+        fi
+        if [ ! -x "$FORK/MetalSharp-Wine.app/Contents/MacOS/wine" ]; then
+            echo "Downloading MetalSharp-Wine 15.0 arm64 (about 1.5 GB)..."
+            curl -fL --retry 3 --progress-bar -o "$TMP/wine.zip" "\(wineArchiveURL)"
+            mkdir -p "$TMP/wine"
+            ditto -x -k "$TMP/wine.zip" "$TMP/wine"
+            APP="$(find "$TMP/wine" -maxdepth 3 -name 'MetalSharp-Wine.app' -type d | head -n 1)"
+            [ -n "$APP" ]
+            rm -rf "$FORK/MetalSharp-Wine.app"
+            mv "$APP" "$FORK/MetalSharp-Wine.app"
+        fi
+        if [ ! -f "$CACHE/bin/d3dcompiler_47.dll" ]; then
+            echo "Downloading d3dcompiler_47.dll..."
+            mkdir -p "$CACHE/bin"
+            curl -fL --retry 3 -o "$CACHE/bin/d3dcompiler_47.dll" "\(fxcURL)"
+            GOT="$(shasum -a 256 "$CACHE/bin/d3dcompiler_47.dll" | awk '{print $1}')"
+            if [ "$GOT" != "\(fxcSHA256)" ]; then
+                rm -f "$CACHE/bin/d3dcompiler_47.dll"
+                echo "Checksum mismatch for d3dcompiler_47.dll"
+                exit 1
+            fi
+        fi
+        export PATH="/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/opt/homebrew/opt/llvm/bin:$HOME/.cargo/bin:$PATH"
+        if [ ! -f /Library/Apple/usr/share/rosetta/rosetta ] && [ ! -d /Library/Apple/usr/libexec/oah ]; then
+            echo "Installing Rosetta 2..."
+            /usr/sbin/softwareupdate --install-rosetta --agree-to-license || echo "Rosetta install needs manual approval"
+        fi
+        if command -v brew >/dev/null 2>&1; then
+            PKGS=""
+            [ -x /opt/homebrew/opt/llvm/bin/clang++ ] || PKGS="$PKGS llvm"
+            [ -x /opt/homebrew/opt/lld/bin/ld.lld ] || PKGS="$PKGS lld"
+            [ -x /opt/homebrew/opt/mingw-w64/toolchain-x86_64/bin/x86_64-w64-mingw32-gcc ] || PKGS="$PKGS mingw-w64"
+            command -v rustup >/dev/null 2>&1 || PKGS="$PKGS rustup"
+            if [ -n "$PKGS" ]; then
+                echo "Installing Homebrew packages:$PKGS"
+                brew install $PKGS
+            fi
+        else
+            echo "Homebrew missing. Install it from https://brew.sh and run Fetch Dependencies again."
+        fi
+        if command -v rustup >/dev/null 2>&1 && [ -f "$FORK/rust-toolchain.toml" ]; then
+            (cd "$FORK" && rustup toolchain install)
+        fi
+        echo "Fetched dependencies are ready."
+        """
+        appendLog("Fetch Dependencies: downloading missing runtime, Wine, compiler DLL and toolchain libraries...")
+        run(executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script], label: "Fetch Dependencies") { [weak self] status in
+            guard let self = self else { return }
+            if status == 0 {
+                if self.forkPath != targetFork.path {
+                    self.forkPath = targetFork.path
+                    self.paths = RuntimePaths(forkOverride: self.forkPath)
+                    self.saveSettings()
+                }
+                self.refreshStatus()
+                self.appendLog("Dependencies fetched.")
+                if self.gameReady && !self.binaryReady {
+                    self.appendLog("Game found. Running Auto Setup...")
+                    self.autoSetup()
+                } else if !self.gameReady {
+                    self.appendLog("Next: choose your game folder in Play. Game files are not downloadable.")
+                }
+            } else {
+                self.appendLog("Fetch Dependencies failed with exit \(status). See log above.")
+            }
+        }
+    }
+
     func autoSetup() {
         guard forkReady, !isBusy, !isRunning else {
-            appendLog("Auto Setup needs the runtime folder. Choose it in Settings.")
+            appendLog("Auto Setup needs the runtime folder. Run Fetch Dependencies first.")
             return
         }
         if gameExecutable == nil { autoDetectGame() }
@@ -746,12 +886,120 @@ final class LauncherModel: ObservableObject {
     func openFork() {
         NSWorkspace.shared.open(paths.fork)
     }
+
+    // MARK: Diagnostics and benchmark export
+
+    private func latestPlayLog() -> URL? {
+        let fm = FileManager.default
+        let items = (try? fm.contentsOfDirectory(
+            at: paths.playLogs, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
+        let logs = items.filter { $0.lastPathComponent.hasPrefix("play-") && $0.pathExtension == "log" }
+        return logs.max { a, b in
+            let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return da < db
+        }
+    }
+
+    private func benchmarkReport(for log: URL) -> String {
+        let rates = paths.fork.appendingPathComponent("tools/macos/rates.py").path
+        var parts: [String] = []
+        let startup = capture(executable: "/usr/bin/python3", arguments: ["-B", rates, log.path, "--startup"])
+        parts.append("== Startup ==\n\(startup.isEmpty ? "(no output)" : startup)")
+        let sample = capture(executable: "/usr/bin/grep", arguments: ["-m1", "macOS frame rates", log.path])
+        if let range = sample.range(of: #"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z"#, options: .regularExpression) {
+            let stamp = String(sample[range])
+            let ratesOut = capture(executable: "/usr/bin/python3",
+                                   arguments: ["-B", rates, log.path, "--start", stamp, "--seconds", "60", "--target-fps", String(frameCap)])
+            parts.append("== Gameplay: first 60 s from first sample (\(stamp)) ==\n\(ratesOut.isEmpty ? "(no output)" : ratesOut)")
+        } else {
+            parts.append("== Gameplay ==\nNo 'macOS frame rates' samples found in log.")
+        }
+        return parts.joined(separator: "\n\n")
+    }
+
+    func benchmarkLatest() {
+        guard let log = latestPlayLog() else {
+            appendLog("Benchmark: no runtime play log found yet. Play once first.")
+            return
+        }
+        appendLog("Benchmark: \(log.lastPathComponent)")
+        appendLog(benchmarkReport(for: log))
+    }
+
+    private func hardwareSummary() -> String {
+        let brand = capture(executable: "/usr/sbin/sysctl", arguments: ["-n", "machdep.cpu.brand_string"])
+            .replacingOccurrences(of: "\n", with: " ")
+        let mem = capture(executable: "/usr/sbin/sysctl", arguments: ["-n", "hw.memsize"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let gb = (Double(mem) ?? 0) / 1_073_741_824
+        return "\(brand), \(String(format: "%.0f", gb)) GB RAM"
+    }
+
+    func exportDiagnostics() {
+        let panel = NSSavePanel()
+        panel.title = "Export Logs & Benchmark"
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
+        panel.nameFieldStringValue = "Sake-Diagnostics-\(formatter.string(from: Date())).zip"
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let dest = panel.url else { return }
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("Sake-Diagnostics-\(UUID().uuidString)")
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: folder) }
+            let log = latestPlayLog()
+            let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+            let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+            var report = ""
+            report += "Sake Diagnostics\n"
+            report += "Generated: \(ISO8601DateFormatter().string(from: Date()))\n"
+            report += "App: Sake \(version) (build \(build))\n"
+            report += "macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)\n"
+            report += "Hardware: \(hardwareSummary())\n\n"
+            report += "Settings\n"
+            report += "  preset=\(preset.rawValue) output=\(output.rawValue) vsync=\(vsync) prewarm=\(prewarm) fsr4=\(fsr4.rawValue)\n"
+            report += "  frameCap=\(frameCap) threadQoS=\(threadQoS) keepAwake=\(keepAwake) perfOverlay=\(perfOverlay) pipelineWorkers=\(pipelineWorkers.isEmpty ? "auto" : pipelineWorkers)\n"
+            report += "  streamedTextures=\(streamedTextures) sdlController=\(sdlController) stereoAudio=\(stereoAudio)\n\n"
+            report += "Paths\n"
+            report += "  runtime=\(paths.fork.path)\n"
+            report += "  game=\(gamePath.isEmpty ? "none" : gamePath)\n"
+            report += "  logs=\(paths.playLogs.path)\n\n"
+            report += "Dependencies\n"
+            report += dependencies.map { "  [\($0.ok ? "ok" : "missing")] \($0.name): \($0.detail)" }.joined(separator: "\n") + "\n\n"
+            report += "Benchmark\n"
+            if let log = log {
+                report += "  source: \(log.lastPathComponent)\n\n" + benchmarkReport(for: log) + "\n"
+            } else {
+                report += "  No runtime play log yet.\n"
+            }
+            try report.write(to: folder.appendingPathComponent("report.txt"), atomically: true, encoding: .utf8)
+            try logText.write(to: folder.appendingPathComponent("session.log"), atomically: true, encoding: .utf8)
+            if let log = log {
+                let data = try Data(contentsOf: log, options: .mappedIfSafe)
+                try data.write(to: folder.appendingPathComponent(log.lastPathComponent))
+            }
+            let zip = Process()
+            zip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            zip.arguments = ["-c", "-k", "--sequesterRsrc", folder.path, dest.path]
+            try zip.run()
+            zip.waitUntilExit()
+            if zip.terminationStatus == 0 {
+                appendLog("Exported diagnostics to \(dest.path)")
+            } else {
+                appendLog("Export failed (ditto exit \(zip.terminationStatus)).")
+            }
+        } catch {
+            appendLog("Export failed: \(error.localizedDescription)")
+        }
+    }
 }
 
 // MARK: - UI
 
 private struct UIScaleKey: EnvironmentKey {
-    static let defaultValue: CGFloat = 1.15
+    static let defaultValue: CGFloat = 1.12
 }
 
 extension EnvironmentValues {
@@ -762,36 +1010,42 @@ extension EnvironmentValues {
 }
 
 extension Font {
-    static func sake(_ size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .rounded, scale: CGFloat) -> Font {
-        .system(size: size * scale, weight: weight, design: design)
+    static func sake(_ size: CGFloat, weight: Font.Weight = .regular, scale: CGFloat) -> Font {
+        .system(size: size * scale, weight: weight)
     }
 }
 
-struct SectionTitle: View {
-    let title: String
-    let symbol: String
-    var tint: Color = .white
-    @Environment(\.uiScale) private var scale
-
-    var body: some View {
-        Label(title, systemImage: symbol)
-            .font(.sake(12.5, weight: .bold, scale: scale))
-            .tracking(1.4)
-            .symbolRenderingMode(.hierarchical)
-            .foregroundStyle(tint.opacity(0.92))
-    }
-}
-
-struct GlassCard<Content: View>: View {
-    var tint: Color?
+struct Card<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) { content }
-            .padding(18)
+            .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .glassEffect(tint.map { Glass.regular.tint($0) } ?? Glass.regular,
-                         in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 1)
+            )
+    }
+}
+
+struct SectionBlock<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: Content
+    @Environment(\.uiScale) private var scale
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.sake(12.5, weight: .semibold, scale: scale))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+            Card { content }
+        }
     }
 }
 
@@ -806,11 +1060,11 @@ struct StatusRow: View {
             Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(ok ? Color.green : Color.orange)
-                .font(.system(size: 16 * scale, weight: .semibold))
-            Text(title).font(.sake(14.5, weight: .medium, scale: scale))
+                .font(.system(size: 15 * scale))
+            Text(title).font(.sake(14, weight: .medium, scale: scale))
             Spacer(minLength: 8)
             Text(detail)
-                .font(.system(size: 12.5 * scale, design: .monospaced))
+                .font(.system(size: 12 * scale, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -829,11 +1083,11 @@ enum Pane: String, CaseIterable, Identifiable, Hashable {
 
     var icon: String {
         switch self {
-        case .play: return "play.circle.fill"
+        case .play: return "play.fill"
         case .performance: return "speedometer"
-        case .status: return "cpu"
-        case .log: return "terminal.fill"
-        case .settings: return "gearshape.fill"
+        case .status: return "checkmark.circle"
+        case .log: return "doc.text"
+        case .settings: return "gearshape"
         }
     }
 }
@@ -859,45 +1113,23 @@ struct ContentView: View {
                 ForEach(Pane.allCases) { p in
                     Label(p.rawValue, systemImage: p.icon)
                         .font(.sake(14, weight: .medium, scale: s))
-                        .symbolRenderingMode(.hierarchical)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 5)
                         .tag(p)
                 }
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 230, ideal: 255, max: 310)
+            .navigationSplitViewColumnWidth(min: 210, ideal: 230, max: 280)
             .safeAreaInset(edge: .top, spacing: 0) { sidebarHeader }
             .safeAreaInset(edge: .bottom, spacing: 0) { sidebarFooter }
         } detail: {
-            ZStack {
-                background
-                detail
-                    .padding(24)
-            }
+            detail
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .windowBackgroundColor))
         }
         .environment(\.uiScale, s)
+        .preferredColorScheme(model.appearance.colorScheme)
         .navigationSplitViewStyle(.balanced)
-        .frame(minWidth: 1080, minHeight: 740)
-        .preferredColorScheme(.dark)
-    }
-
-    private var background: some View {
-        ZStack {
-            LinearGradient(
-                colors: [Color(red: 0.05, green: 0.05, blue: 0.08),
-                         Color(red: 0.09, green: 0.07, blue: 0.11),
-                         Color(red: 0.03, green: 0.06, blue: 0.09)],
-                startPoint: .topLeading, endPoint: .bottomTrailing)
-            if model.backgroundGlow {
-                Circle().fill(model.accentColor.opacity(0.26)).frame(width: 440, height: 440)
-                    .blur(radius: 120).offset(x: -290, y: -270)
-                Circle().fill(Color.cyan.opacity(0.16)).frame(width: 540, height: 540)
-                    .blur(radius: 140).offset(x: 350, y: 250)
-                Circle().fill(Color.pink.opacity(0.10)).frame(width: 400, height: 400)
-                    .blur(radius: 120).offset(x: 270, y: -330)
-            }
-        }
-        .ignoresSafeArea()
+        .frame(minWidth: 1020, minHeight: 700)
     }
 
     private var statusColor: Color {
@@ -906,43 +1138,29 @@ struct ContentView: View {
     }
 
     private var sidebarHeader: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             if let icon = appIcon {
                 Image(nsImage: icon)
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: 58, height: 58)
-            } else {
-                Image(systemName: "drop.fill")
-                    .font(.system(size: 26 * s, weight: .bold))
-                    .foregroundStyle(model.accentColor)
-                    .frame(width: 58, height: 58)
-                    .glassEffect(.regular.tint(model.accentColor.opacity(0.35)),
-                                 in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .frame(width: 36, height: 36)
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text("SAKE")
-                    .font(.sake(23, weight: .black, scale: s))
-                    .tracking(3)
-                Text("Wine of Japan")
-                    .font(.sake(12, weight: .medium, scale: s))
-                    .foregroundStyle(.secondary)
-            }
+            Text("Sake")
+                .font(.sake(19, weight: .bold, scale: s))
             Spacer()
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.top, 12)
         .padding(.bottom, 8)
     }
 
     private var sidebarFooter: some View {
         VStack(spacing: 10) {
-            Divider().overlay(.white.opacity(0.08))
+            Divider()
             HStack(spacing: 8) {
-                Circle().fill(statusColor).frame(width: 9, height: 9)
-                    .shadow(color: statusColor.opacity(0.8), radius: 4)
+                Circle().fill(statusColor).frame(width: 8, height: 8)
                 Text(model.statusSummary)
-                    .font(.sake(13, weight: .semibold, scale: s))
+                    .font(.sake(12.5, weight: .medium, scale: s))
                     .lineLimit(1)
                 Spacer()
             }
@@ -951,19 +1169,18 @@ struct ContentView: View {
                     model.runProbe()
                 } label: {
                     Label("Probe", systemImage: "waveform.path.ecg")
-                        .font(.sake(13, weight: .semibold, scale: s))
+                        .font(.sake(12.5, weight: .medium, scale: s))
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.bordered)
                 .disabled(model.isBusy || model.isRunning)
                 Button {
                     model.refreshStatus(); model.setGame(model.gamePath)
                     model.autoDetectGame(); model.refreshStatusSilently()
                 } label: {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 14 * s, weight: .semibold))
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.bordered)
                 .help("Refresh status")
             }
         }
@@ -982,107 +1199,94 @@ struct ContentView: View {
         }
     }
 
-    private func paneHeader(_ title: String, symbol: String) -> some View {
-        Label(title, systemImage: symbol)
-            .font(.sake(26, weight: .bold, scale: s))
-            .symbolRenderingMode(.hierarchical)
-            .foregroundStyle(.white)
+    private func page<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text(title)
+                    .font(.sake(28, weight: .bold, scale: s))
+                content()
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private var playPane: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            paneHeader("Play", symbol: "play.circle.fill")
-            GlassEffectContainer(spacing: 14) {
-                VStack(spacing: 14) {
-                    gameCard
-                    presetCard
-                    playCard
+        page("Play") {
+            SectionBlock(title: "Game") {
+                HStack(spacing: 10) {
+                    Text(model.gamePath.isEmpty ? "No game folder selected" : model.gamePath)
+                        .font(.system(size: 12.5 * s, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                    Spacer(minLength: 12)
+                    Button("Choose Game…", systemImage: "folder.badge.plus") { model.chooseGame() }
+                        .buttonStyle(.bordered)
+                        .font(.sake(13, weight: .medium, scale: s))
+                    Button("Auto-detect", systemImage: "sparkle.magnifyingglass") { model.autoDetectGame() }
+                        .buttonStyle(.bordered)
+                        .font(.sake(13, weight: .medium, scale: s))
                 }
+                gameStatusLine
             }
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    private var performancePane: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            paneHeader("Performance", symbol: "speedometer")
-            GlassEffectContainer(spacing: 14) {
-                VStack(spacing: 14) {
-                    optionsCard
-                    tipsCard
+            SectionBlock(title: "Preset") {
+                Picker("Preset", selection: $model.preset) {
+                    ForEach(Preset.allCases) { p in Text(p.rawValue).tag(p) }
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .font(.sake(13, weight: .medium, scale: s))
+                Text(model.preset.summary)
+                    .font(.sake(12.5, scale: s))
+                    .foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
+            SectionBlock(title: "Actions") {
+                HStack(spacing: 10) {
+                    Button {
+                        model.play()
+                    } label: {
+                        Label(model.isRunning ? "Running" : "Play", systemImage: "play.fill")
+                            .font(.sake(15, weight: .semibold, scale: s))
+                            .frame(minWidth: 150 * s)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(model.accentColor)
+                    .controlSize(.large)
+                    .disabled(!model.canPlay)
 
-    private var statusPane: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            paneHeader("Status", symbol: "cpu")
-            GlassEffectContainer(spacing: 14) {
-                statusCard
-            }
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
+                    Button {
+                        model.autoSetup()
+                    } label: {
+                        Label("Auto Setup", systemImage: "wand.and.stars")
+                            .font(.sake(13.5, weight: .medium, scale: s))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .disabled(!model.forkReady || !model.gameReady || model.isBusy || model.isRunning)
 
-    private var logPane: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            paneHeader("Log", symbol: "terminal.fill")
-            GlassEffectContainer(spacing: 14) {
-                logCard
-            }
-            .frame(maxHeight: .infinity)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
+                    Button {
+                        model.stop()
+                    } label: {
+                        Label("Stop", systemImage: "stop.fill")
+                            .font(.sake(13.5, weight: .medium, scale: s))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .disabled(!model.isRunning)
 
-    private var settingsPane: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                paneHeader("Settings", symbol: "gearshape.fill")
-                GlassEffectContainer(spacing: 14) {
-                    VStack(spacing: 14) {
-                        appearanceCard
-                        foldersCard
-                        setupCard
-                        maintenanceCard
+                    Spacer()
+                    if model.isBusy || model.isRunning {
+                        ProgressView().controlSize(.small)
+                        Text(model.taskLabel.isEmpty ? "Working…" : model.taskLabel)
+                            .font(.sake(12.5, weight: .medium, scale: s))
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .alert("Reset settings to defaults?", isPresented: $confirmReset) {
-            Button("Reset", role: .destructive) { model.resetSettings() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Accent, text size, launch options and saved folders return to defaults.")
-        }
-    }
-
-    private var gameCard: some View {
-        GlassCard {
-            HStack(spacing: 10) {
-                SectionTitle(title: "GAME", symbol: "folder.fill", tint: .orange)
-                Spacer()
-                Button("Choose Game…", systemImage: "folder.badge.plus") { model.chooseGame() }
-                    .buttonStyle(.glass)
-                    .font(.sake(13, weight: .semibold, scale: s))
-                Button("Auto-detect", systemImage: "sparkle.magnifyingglass") { model.autoDetectGame() }
-                    .buttonStyle(.glass)
-                    .font(.sake(13, weight: .semibold, scale: s))
-            }
-            Text(model.gamePath.isEmpty ? "No game folder selected" : model.gamePath)
-                .font(.system(size: 12.5 * s, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-            gameStatusLine
         }
     }
 
@@ -1091,344 +1295,332 @@ struct ContentView: View {
         if model.gameExecutable == nil {
             Label("game_scarlett_master.exe not found. Extract the full Xbox Series 1.0.2.1 build, then click Choose Game….",
                   systemImage: "questionmark.folder")
-                .font(.sake(13.5, weight: .medium, scale: s))
+                .font(.sake(13, weight: .medium, scale: s))
                 .foregroundStyle(.orange)
         } else if !model.missingFiles.isEmpty {
             Label("Missing: \(model.missingFiles.joined(separator: ", "))", systemImage: "exclamationmark.triangle.fill")
-                .font(.sake(13.5, weight: .medium, scale: s))
+                .font(.sake(13, weight: .medium, scale: s))
                 .foregroundStyle(.red)
         } else {
             Label("Game files complete", systemImage: "checkmark.seal.fill")
-                .font(.sake(13.5, weight: .medium, scale: s))
+                .font(.sake(13, weight: .medium, scale: s))
                 .foregroundStyle(.green)
         }
     }
 
-    private var presetCard: some View {
-        GlassCard {
-            HStack {
-                SectionTitle(title: "PERFORMANCE PRESET", symbol: "speedometer", tint: .cyan)
-                Spacer()
+    private var performancePane: some View {
+        page("Performance") {
+            SectionBlock(title: "Preset") {
+                Picker("Preset", selection: $model.preset) {
+                    ForEach(Preset.allCases) { p in Text(p.rawValue).tag(p) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .font(.sake(13, weight: .medium, scale: s))
                 Text(model.preset.summary)
                     .font(.sake(12.5, scale: s))
                     .foregroundStyle(.secondary)
             }
-            Picker("Preset", selection: $model.preset) {
-                ForEach(Preset.allCases) { p in Text(p.rawValue).tag(p) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .font(.sake(13, weight: .medium, scale: s))
-        }
-    }
-
-    private var playCard: some View {
-        GlassCard(tint: model.accentColor.opacity(0.14)) {
-            HStack(spacing: 12) {
-                Button {
-                    model.play()
-                } label: {
-                    Label(model.isRunning ? "Running" : "Play", systemImage: "play.fill")
-                        .font(.sake(17, weight: .bold, scale: s))
-                        .frame(minWidth: 170 * s)
-                        .padding(.vertical, 7)
-                }
-                .buttonStyle(.glassProminent)
-                .tint(model.accentColor)
-                .controlSize(.large)
-                .disabled(!model.canPlay)
-
-                Button {
-                    model.autoSetup()
-                } label: {
-                    Label("Auto Setup", systemImage: "wand.and.stars")
-                        .font(.sake(14, weight: .semibold, scale: s))
-                }
-                .buttonStyle(.glass)
-                .controlSize(.large)
-                .disabled(!model.forkReady || !model.gameReady || model.isBusy || model.isRunning)
-
-                Button {
-                    model.stop()
-                } label: {
-                    Label("Stop", systemImage: "stop.fill")
-                        .font(.sake(14, weight: .semibold, scale: s))
-                }
-                .buttonStyle(.glass)
-                .controlSize(.large)
-                .disabled(!model.isRunning)
-
-                Spacer()
-                if model.isBusy || model.isRunning {
-                    ProgressView().controlSize(.small)
-                    Text(model.taskLabel.isEmpty ? "Working…" : model.taskLabel)
-                        .font(.sake(13, weight: .medium, scale: s))
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-    }
-
-    private var optionsCard: some View {
-        GlassCard {
-            SectionTitle(title: "LAUNCH OPTIONS", symbol: "slider.horizontal.3", tint: .cyan)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 185 * s), spacing: 16, alignment: .leading)], alignment: .leading, spacing: 14) {
-                optionBlock("Output", symbol: "rectangle.inset.filled") {
+            SectionBlock(title: "Display") {
+                optionRow("Output") {
                     Picker("Output", selection: $model.output) {
                         ForEach(OutputSize.allCases) { o in Text(o.rawValue).tag(o) }
-                    }.labelsHidden().frame(width: 140 * s)
+                    }.labelsHidden().frame(width: 130 * s)
                 }
-                optionBlock("Frame cap", symbol: "gauge.with.dots.needle.67percent") {
+                Divider()
+                optionRow("Frame cap") {
                     Picker("Frame cap", selection: $model.frameCap) {
                         ForEach([20, 30, 40, 60], id: \.self) { v in Text("\(v)").tag(v) }
-                    }.labelsHidden().pickerStyle(.segmented).frame(width: 165 * s)
+                    }.labelsHidden().pickerStyle(.segmented).frame(width: 190 * s)
                 }
-                optionBlock("Upscaler", symbol: "wand.and.stars") {
+                Divider()
+                optionRow("Upscaler") {
                     Picker("FSR 4", selection: $model.fsr4) {
                         ForEach(FSR4Mode.allCases) { m in Text(m.rawValue).tag(m) }
-                    }.labelsHidden().frame(width: 150 * s)
+                    }.labelsHidden().frame(width: 140 * s)
                 }
-                optionBlock("Pipeline workers", symbol: "cpu") {
+                Divider()
+                optionRow("Pipeline workers") {
                     Picker("Workers", selection: $model.pipelineWorkers) {
                         Text("Auto").tag("")
                         Text("Low").tag("low")
                         Text("Medium").tag("medium")
                         Text("High").tag("high")
                         Text("Max").tag("max")
-                    }.labelsHidden().frame(width: 130 * s)
+                    }.labelsHidden().frame(width: 120 * s)
                 }
             }
-            Divider().overlay(.white.opacity(0.08))
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 200 * s), spacing: 14, alignment: .leading)], alignment: .leading, spacing: 10) {
-                Toggle("VSync", isOn: $model.vsync)
-                Toggle("Full prewarm", isOn: $model.prewarm)
-                Toggle("Thread QoS", isOn: $model.threadQoS)
-                Toggle("Keep awake", isOn: $model.keepAwake)
-                Toggle("Perf overlay", isOn: $model.perfOverlay)
-                Toggle("Keep streamed textures", isOn: $model.streamedTextures)
-                Toggle("SDL controllers", isOn: $model.sdlController)
-                Toggle("Stereo audio", isOn: $model.stereoAudio)
+            SectionBlock(title: "Performance") {
+                toggleRow("VSync", isOn: $model.vsync)
+                Divider()
+                toggleRow("Full prewarm", isOn: $model.prewarm)
+                Divider()
+                toggleRow("Thread QoS", isOn: $model.threadQoS)
+                Divider()
+                toggleRow("Keep awake", isOn: $model.keepAwake)
+                Divider()
+                toggleRow("Performance overlay", isOn: $model.perfOverlay)
+                Divider()
+                toggleRow("Keep streamed textures", isOn: $model.streamedTextures)
             }
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .font(.sake(13.5, weight: .medium, scale: s))
+            SectionBlock(title: "Input & Audio") {
+                toggleRow("SDL controllers", isOn: $model.sdlController)
+                Divider()
+                toggleRow("Stereo audio", isOn: $model.stereoAudio)
+            }
+            SectionBlock(title: "Tips") {
+                VStack(alignment: .leading, spacing: 9) {
+                    tip("F10 → Picture: Depth of field Off, Motion blur 0, Vignette Off", "camera.filters")
+                    tip("F9: performance overlay · Option+Return: borderless fullscreen", "keyboard")
+                    tip("Keep shader cache between launches; use Max FPS preset for 60 cap at 720p", "flame.fill")
+                    tip("Close other GPU apps (Chrome, Dock Stage Manager) while playing", "memorychip")
+                }
+            }
         }
     }
 
-    private var tipsCard: some View {
-        GlassCard {
-            SectionTitle(title: "IN-GAME BOOSTS", symbol: "sparkles", tint: .yellow)
-            VStack(alignment: .leading, spacing: 9) {
-                tip("F10 → Picture: Depth of field Off, Motion blur 0, Vignette Off", "camera.filters")
-                tip("F9: performance overlay · Option+Return: borderless fullscreen", "keyboard")
-                tip("Keep shader cache between launches; use Max FPS preset for 60 cap at 720p", "flame.fill")
-                tip("Close other GPU apps (Chrome, Dock Stage Manager) while playing", "memorychip")
-            }
+    private func optionRow<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack {
+            Text(title).font(.sake(14, weight: .medium, scale: s))
+            Spacer()
+            content()
+        }
+    }
+
+    private func toggleRow(_ title: String, isOn: Binding<Bool>) -> some View {
+        HStack {
+            Text(title).font(.sake(14, weight: .medium, scale: s))
+            Spacer()
+            Toggle("", isOn: isOn).labelsHidden().toggleStyle(.switch).controlSize(.small)
         }
     }
 
     private func tip(_ text: String, _ symbol: String) -> some View {
         Label {
-            Text(text).font(.sake(13.5, weight: .medium, scale: s))
+            Text(text).font(.sake(13, weight: .regular, scale: s))
         } icon: {
-            Image(systemName: symbol).symbolRenderingMode(.hierarchical).foregroundStyle(.yellow)
-                .font(.system(size: 15 * s))
+            Image(systemName: symbol).symbolRenderingMode(.hierarchical).foregroundStyle(.secondary)
+                .font(.system(size: 14 * s))
         }
     }
 
-    private func optionBlock<Content: View>(_ title: String, symbol: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(title, systemImage: symbol)
-                .font(.sake(12, weight: .semibold, scale: s))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(.secondary)
-            content()
+    private var statusPane: some View {
+        page("Status") {
+            SectionBlock(title: "Runtime") {
+                StatusRow(ok: model.forkReady, title: "VODKA macOS fork", detail: model.paths.fork.path)
+                Divider()
+                StatusRow(ok: model.wineReady, title: "MetalSharp-Wine CrossArch", detail: model.paths.wine.path)
+                Divider()
+                StatusRow(ok: model.toolkitVersion != "missing", title: "Game Porting Toolkit", detail: "D3DMetal \(model.toolkitVersion)")
+                Divider()
+                StatusRow(ok: model.binaryReady, title: "vodka.exe build", detail: model.binaryReady ? "built" : "run Auto Setup")
+                Divider()
+                StatusRow(ok: model.fxcReady, title: "d3dcompiler_47.dll", detail: model.fxcReady ? "verified" : "missing")
+                Divider()
+                StatusRow(ok: model.configReady, title: "Saved game config", detail: model.configReady ? "matches" : "not saved")
+                Divider()
+                StatusRow(ok: model.probePassed, title: "D3D12 + DXR probe", detail: model.probePassed ? "passed" : "not run")
+            }
         }
     }
 
-    private var statusCard: some View {
-        GlassCard {
-            SectionTitle(title: "RUNTIME STATUS", symbol: "cpu", tint: .green)
-            StatusRow(ok: model.forkReady, title: "VODKA macOS fork", detail: model.paths.fork.path)
-            StatusRow(ok: model.wineReady, title: "MetalSharp-Wine CrossArch", detail: model.paths.wine.path)
-            StatusRow(ok: model.toolkitVersion != "missing", title: "Game Porting Toolkit", detail: "D3DMetal \(model.toolkitVersion)")
-            StatusRow(ok: model.binaryReady, title: "vodka.exe build", detail: model.binaryReady ? "built" : "run Auto Setup")
-            StatusRow(ok: model.fxcReady, title: "d3dcompiler_47.dll", detail: model.fxcReady ? "verified" : "missing")
-            StatusRow(ok: model.configReady, title: "Saved game config", detail: model.configReady ? "matches" : "not saved")
-            StatusRow(ok: model.probePassed, title: "D3D12 + DXR probe", detail: model.probePassed ? "passed" : "not run")
-        }
-    }
-
-    private var appearanceCard: some View {
-        GlassCard {
-            SectionTitle(title: "APPEARANCE", symbol: "paintbrush.fill", tint: model.accentColor)
-            HStack(spacing: 10) {
-                Label("Accent", systemImage: "paintpalette.fill")
-                    .font(.sake(14, weight: .medium, scale: s))
+    private var logPane: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Text("Log")
+                    .font(.sake(28, weight: .bold, scale: s))
                 Spacer()
-                ForEach(AccentTheme.allCases) { theme in
-                    Button {
-                        model.accent = theme
-                        model.saveSettings()
-                    } label: {
-                        Circle()
-                            .fill(theme.color)
-                            .frame(width: 28 * s, height: 28 * s)
-                            .overlay(Circle().stroke(.white.opacity(model.accent == theme ? 0.95 : 0.16),
-                                                     lineWidth: model.accent == theme ? 3 : 1))
-                            .padding(2)
+                Button("Export…", systemImage: "square.and.arrow.up") { model.exportDiagnostics() }
+                    .buttonStyle(.bordered)
+                Button("Benchmark", systemImage: "chart.bar") { model.benchmarkLatest() }
+                    .buttonStyle(.bordered)
+                Button("Clear", systemImage: "trash") { model.logText = "" }
+                    .buttonStyle(.bordered)
+                Button("Logs", systemImage: "folder") { model.openLogs() }
+                    .buttonStyle(.bordered)
+            }
+            .font(.sake(13, weight: .medium, scale: s))
+            Card {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        Text(model.logText.isEmpty ? "Ready." : model.logText)
+                            .font(.system(size: 12 * s, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .id("logBottom")
                     }
-                    .buttonStyle(.plain)
-                    .help(theme.rawValue)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
+                    .onChange(of: model.logText) { _, _ in
+                        proxy.scrollTo("logBottom", anchor: .bottom)
+                    }
                 }
             }
-            HStack(spacing: 10) {
-                Label("Text & icon size", systemImage: "textformat.size")
-                    .font(.sake(14, weight: .medium, scale: s))
-                Spacer()
-                Picker("Size", selection: Binding(get: { model.uiScale }, set: { model.uiScale = $0; model.saveSettings() })) {
-                    ForEach(UIScale.allCases) { u in Text(u.label).tag(u.rawValue) }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 300 * s)
-            }
-            Toggle("Background glow", isOn: Binding(get: { model.backgroundGlow }, set: { model.backgroundGlow = $0; model.saveSettings() }))
-                .toggleStyle(.switch)
-                .font(.sake(14, weight: .medium, scale: s))
+            .frame(maxHeight: .infinity)
         }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private var foldersCard: some View {
-        GlassCard {
-            SectionTitle(title: "FOLDERS", symbol: "folder.fill", tint: .orange)
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Runtime folder", systemImage: "shippingbox.fill")
-                    .font(.sake(14, weight: .medium, scale: s))
-                Text(model.paths.fork.path)
-                    .font(.system(size: 12.5 * s, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-                HStack(spacing: 8) {
-                    Button("Choose…", systemImage: "folder.badge.plus") { model.chooseFork() }
-                    Button("Auto-detect", systemImage: "sparkle.magnifyingglass") { model.resetFork() }
+    private var settingsPane: some View {
+        page("Settings") {
+            SectionBlock(title: "Appearance") {
+                HStack(spacing: 10) {
+                    Text("Accent color").font(.sake(14, weight: .medium, scale: s))
+                    Spacer()
+                    ForEach(AccentTheme.allCases) { theme in
+                        Button {
+                            model.accent = theme
+                            model.saveSettings()
+                        } label: {
+                            Circle()
+                                .fill(theme.color)
+                                .frame(width: 22 * s, height: 22 * s)
+                                .overlay(Circle().stroke(.primary.opacity(model.accent == theme ? 0.85 : 0.12),
+                                                         lineWidth: model.accent == theme ? 2 : 1))
+                                .padding(2)
+                        }
+                        .buttonStyle(.plain)
+                        .help(theme.rawValue)
+                    }
                 }
-                .buttonStyle(.glass)
-                .font(.sake(13, weight: .semibold, scale: s))
-            }
-            Divider().overlay(.white.opacity(0.08))
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Game folder", systemImage: "gamecontroller.fill")
-                    .font(.sake(14, weight: .medium, scale: s))
-                Text(model.gamePath.isEmpty ? "Not selected" : model.gamePath)
-                    .font(.system(size: 12.5 * s, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-                HStack(spacing: 8) {
-                    Button("Choose Game…", systemImage: "folder.badge.plus") { model.chooseGame() }
-                    Button("Auto-detect", systemImage: "sparkle.magnifyingglass") { model.autoDetectGame() }
+                Divider()
+                optionRow("Appearance") {
+                    Picker("Appearance", selection: Binding(get: { model.appearance }, set: { model.appearance = $0; model.saveSettings() })) {
+                        ForEach(AppearanceMode.allCases) { a in Text(a.rawValue).tag(a) }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 220 * s)
                 }
-                .buttonStyle(.glass)
-                .font(.sake(13, weight: .semibold, scale: s))
+                Divider()
+                optionRow("Text & icon size") {
+                    Picker("Size", selection: Binding(get: { model.uiScale }, set: { model.uiScale = $0; model.saveSettings() })) {
+                        ForEach(UIScale.allCases) { u in Text(u.label).tag(u.rawValue) }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 280 * s)
+                }
             }
-        }
-    }
-
-    private var setupCard: some View {
-        GlassCard(tint: model.accentColor.opacity(0.10)) {
-            HStack {
-                SectionTitle(title: "AUTO SETUP", symbol: "wand.and.stars", tint: .cyan)
-                Spacer()
-                Text(model.missingDependencies.isEmpty ? "All dependencies ready" : "\(model.missingDependencies.count) missing")
-                    .font(.sake(13, weight: .semibold, scale: s))
-                    .foregroundStyle(model.missingDependencies.isEmpty ? Color.green : Color.orange)
-            }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 235 * s), spacing: 14, alignment: .leading)], alignment: .leading, spacing: 10) {
-                ForEach(model.dependencies) { dep in
+            SectionBlock(title: "Folders") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Runtime folder").font(.sake(14, weight: .medium, scale: s))
+                    Text(model.paths.fork.path)
+                        .font(.system(size: 12 * s, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
                     HStack(spacing: 8) {
-                        Image(systemName: dep.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(dep.ok ? Color.green : Color.orange)
-                            .font(.system(size: 15 * s))
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(dep.name)
-                                .font(.sake(13.5, weight: .medium, scale: s))
-                            Text(dep.detail)
-                                .font(.system(size: 11.5 * s, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                        Button("Choose…", systemImage: "folder.badge.plus") { model.chooseFork() }
+                        Button("Auto-detect", systemImage: "sparkle.magnifyingglass") { model.resetFork() }
+                    }
+                    .buttonStyle(.bordered)
+                    .font(.sake(13, weight: .medium, scale: s))
+                }
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Game folder").font(.sake(14, weight: .medium, scale: s))
+                    Text(model.gamePath.isEmpty ? "Not selected" : model.gamePath)
+                        .font(.system(size: 12 * s, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                    HStack(spacing: 8) {
+                        Button("Choose Game…", systemImage: "folder.badge.plus") { model.chooseGame() }
+                        Button("Auto-detect", systemImage: "sparkle.magnifyingglass") { model.autoDetectGame() }
+                    }
+                    .buttonStyle(.bordered)
+                    .font(.sake(13, weight: .medium, scale: s))
+                }
+            }
+            SectionBlock(title: "Setup & Dependencies") {
+                HStack {
+                    Text(model.missingDependencies.isEmpty ? "All dependencies ready" : "\(model.missingDependencies.count) missing")
+                        .font(.sake(13, weight: .semibold, scale: s))
+                        .foregroundStyle(model.missingDependencies.isEmpty ? Color.green : Color.orange)
+                    Spacer()
+                }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 235 * s), spacing: 14, alignment: .leading)], alignment: .leading, spacing: 10) {
+                    ForEach(model.dependencies) { dep in
+                        HStack(spacing: 8) {
+                            Image(systemName: dep.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .symbolRenderingMode(.hierarchical)
+                                .foregroundStyle(dep.ok ? Color.green : Color.orange)
+                                .font(.system(size: 14 * s))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(dep.name).font(.sake(13, weight: .medium, scale: s))
+                                Text(dep.detail)
+                                    .font(.system(size: 11 * s, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                         }
                     }
                 }
-            }
-            Button {
-                model.autoSetup()
-            } label: {
-                Label("Run Auto Setup", systemImage: "wand.and.stars")
-                    .font(.sake(15, weight: .bold, scale: s))
-                    .padding(.vertical, 4)
-            }
-            .buttonStyle(.glassProminent)
-            .tint(model.accentColor)
-            .controlSize(.large)
-            .disabled(model.isBusy || model.isRunning || !model.forkReady)
-        }
-    }
+                Divider()
+                HStack(spacing: 10) {
+                    Button {
+                        model.fetchDependencies()
+                    } label: {
+                        Label("Fetch Dependencies", systemImage: "arrow.down.circle")
+                            .font(.sake(13.5, weight: .medium, scale: s))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .disabled(model.isBusy || model.isRunning)
 
-    private var maintenanceCard: some View {
-        GlassCard {
-            SectionTitle(title: "MAINTENANCE", symbol: "wrench.and.screwdriver.fill", tint: .gray)
-            HStack(spacing: 8) {
-                Button("Runtime", systemImage: "folder.badge.gearshape") { model.openFork() }
-                Button("Logs", systemImage: "folder") { model.openLogs() }
-                Button("Cache", systemImage: "shippingbox") { model.openCache() }
-                Button("Clear Log", systemImage: "trash") { model.logText = "" }
-                Spacer()
-                Button("Reset Settings", systemImage: "arrow.counterclockwise", role: .destructive) { confirmReset = true }
-            }
-            .buttonStyle(.glass)
-            .font(.sake(13, weight: .semibold, scale: s))
-        }
-    }
-
-    private var logCard: some View {
-        GlassCard {
-            HStack(spacing: 8) {
-                SectionTitle(title: "LOG", symbol: "terminal.fill", tint: .gray)
-                Spacer()
-                Button("Clear", systemImage: "trash") { model.logText = "" }.buttonStyle(.glass)
-                Button("Logs", systemImage: "folder") { model.openLogs() }.buttonStyle(.glass)
-                Button("Cache", systemImage: "shippingbox") { model.openCache() }.buttonStyle(.glass)
-                Button("Runtime", systemImage: "folder.badge.gearshape") { model.openFork() }.buttonStyle(.glass)
-            }
-            .font(.sake(13, weight: .semibold, scale: s))
-            ScrollViewReader { proxy in
-                ScrollView {
-                    Text(model.logText.isEmpty ? "Ready." : model.logText)
-                        .font(.system(size: 12.5 * s, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .id("logBottom")
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.black.opacity(0.32)))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(.white.opacity(0.08), lineWidth: 1))
-                .onChange(of: model.logText) { _, _ in
-                    proxy.scrollTo("logBottom", anchor: .bottom)
+                    Button {
+                        model.autoSetup()
+                    } label: {
+                        Label("Run Auto Setup", systemImage: "wand.and.stars")
+                            .font(.sake(13.5, weight: .semibold, scale: s))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(model.accentColor)
+                    .controlSize(.large)
+                    .disabled(model.isBusy || model.isRunning || !model.forkReady)
+                    Spacer()
                 }
             }
+            SectionBlock(title: "Maintenance") {
+                HStack(spacing: 8) {
+                    Button("Runtime", systemImage: "folder") { model.openFork() }
+                    Button("Logs", systemImage: "folder") { model.openLogs() }
+                    Button("Cache", systemImage: "shippingbox") { model.openCache() }
+                    Button("Clear Log", systemImage: "trash") { model.logText = "" }
+                    Spacer()
+                    Button("Reset Settings", systemImage: "arrow.counterclockwise", role: .destructive) { confirmReset = true }
+                }
+                .buttonStyle(.bordered)
+                .font(.sake(13, weight: .medium, scale: s))
+            }
         }
-        .frame(maxHeight: .infinity)
+        .alert("Reset settings to defaults?", isPresented: $confirmReset) {
+            Button("Reset", role: .destructive) { model.resetSettings() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Appearance, launch options and saved folders return to defaults.")
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+           let image = NSImage(contentsOf: url) {
+            NSApp.applicationIconImage = image
+        }
     }
 }
 
 struct SakeApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = LauncherModel()
 
     var body: some Scene {
@@ -1436,7 +1628,7 @@ struct SakeApp: App {
             ContentView(model: model)
                 .onDisappear { model.saveSettings() }
         }
-        .defaultSize(width: 1120, height: 780)
+        .defaultSize(width: 1060, height: 740)
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {}

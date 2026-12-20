@@ -4,32 +4,47 @@ A small native macOS launcher for the community macOS VODKA fork. Named after sa
 
 ## Target machine
 
-- Apple M3 Pro, 36 GB unified memory
-- macOS 27.3
+- Apple Silicon (verified on M3 Pro, 36 GB unified memory), macOS 26+
 - CrossArch ARM64 Wine: MetalSharp-Wine 15.0 (bundled GPTK 4.0b4 / D3DMetal 4.0b4)
 - VODKA macOS fork: `mathiash98/vodka-macos` quick-start build
 - Series S profile: 720p internal, 1080p output, 30 FPS cap, MetalFX 2x frame generation
 
+## Download & play
+
+1. Download `Sake-0.5.0.zip` from [Releases](https://github.com/silent9669/sake/releases)
+   and unzip it. Drag `Sake.app` to Applications. The app is ad-hoc signed, so on first launch
+   right-click `Sake.app` → Open (or run `xattr -dr com.apple.quarantine Sake.app`).
+2. Open Sake. In Settings → Setup & Dependencies, click **Fetch Dependencies**.
+   This downloads the VODKA macOS runtime, MetalSharp-Wine 15.0, `d3dcompiler_47.dll` (checksum verified)
+   and installs missing Homebrew packages (LLVM, LLD, MinGW-w64, Rustup). It can take a while
+   (Wine is about 1.5 GB); progress is shown in the Log tab.
+3. Choose your unpacked Xbox Series 1.0.2.1 game folder in Play → **Choose Game…**
+   (game files are not included and not downloadable).
+4. Click **Auto Setup** once. It builds `vodka.exe` and runs the D3D12 + DXR probe.
+5. Click **Play**.
+
 ## Features
 
 - One-window SwiftUI launcher with Play, Performance, Status, Log and Settings tabs
-- Custom app icon, adjustable accent color, text/icon size (Normal, Large, XL, Huge) and background glow
+- Custom app icon, accent color, System/Light/Dark appearance, text/icon size (Normal, Large, XL, Huge)
 - Presets: Balanced, Max FPS, Fast Launch, FSR 4 and Custom
 - Launch options: output size, frame cap, upscaler, pipeline workers, VSync, prewarm, thread QoS,
   keep awake, perf overlay, keep streamed textures, SDL controllers and stereo audio
-- Auto Setup: checks the dependency list, installs missing libraries (Rosetta, LLVM, LLD, MinGW-w64,
-  Rust toolchain and targets, compiler DLL), builds `vodka.exe` and runs the D3D12 + DXR probe
+- Fetch Dependencies: one-click download of the runtime, Wine, compiler DLL and toolchain packages
+- Auto Setup: checks the dependency list, builds `vodka.exe` and runs the D3D12 + DXR probe
+- Log tab: Export Logs & Benchmark (zip with report, session log and latest play log) and Benchmark
 - Auto-detects the runtime folder and game folder; both can be picked manually in Settings
 - `./Sake.app/Contents/MacOS/Sake --status` prints a quick readiness report
 
-## Build
+## Build from source
 
 ```sh
 ./build.sh
 open Sake.app
 ```
 
-Requires macOS 26+ and Xcode Command Line Tools.
+Requires macOS 26+ and Xcode Command Line Tools. The runtime defaults to
+`~/Sake/Runtime/vodka-macos-crossarch-quick-start` when fetched by the app.
 
 ## Runtime requirements
 
