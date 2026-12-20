@@ -64,8 +64,10 @@ let requiredGameFiles = [
 ]
 
 let fxcSHA256 = "4432bbd1a390874f3f0a503d45cc48d346abc3a8c0213c289f4b615bf0ee84f3"
-let forkArchiveURL = "https://github.com/mathiash98/vodka-macos/archive/refs/heads/main.tar.gz"
+let forkArchiveURL = "https://github.com/mathiash98/vodka-macos/archive/ea9df825b610515d2d2e780d16946d65fb8db18f.tar.gz"
+let forkArchiveSHA256 = "105373c554a4d2e080777cf7bc36ca2871e711f37b626728f96ba772b0785dea"
 let wineArchiveURL = "https://github.com/metalsharp/MetalSharp-Wine/releases/download/v15.0/MetalSharp-Wine-15.0-arm64.zip"
+let wineArchiveSHA256 = "c2b65452380dd50d2d62070a2a8423149a654b9fb319d5901d19bde6b846ae24"
 let fxcURL = "https://raw.githubusercontent.com/mozilla/fxc2/807d26f4e4e9e9d0d0d6c1e05493b28eafb20e91/dll/d3dcompiler_47.dll"
 
 func missingGameFiles(at exe: URL) -> [String] {
@@ -715,10 +717,18 @@ final class LauncherModel: ObservableObject {
         CACHE=\(cache)
         TMP="$(mktemp -d)"
         trap 'rm -rf "$TMP"' EXIT
+        verify_sha() {
+            GOT="$(shasum -a 256 "$1" | awk '{print $1}')"
+            if [ "$GOT" != "$2" ]; then
+                echo "Checksum mismatch for $1"
+                exit 1
+            fi
+        }
         if [ ! -x "$FORK/start-macos.sh" ] || [ ! -f "$FORK/tools/macos/translator.py" ]; then
             echo "Downloading runtime fork..."
             mkdir -p "$(dirname "$FORK")"
             curl -fL --retry 3 --progress-bar -o "$TMP/fork.tar.gz" "\(forkArchiveURL)"
+            verify_sha "$TMP/fork.tar.gz" "\(forkArchiveSHA256)"
             mkdir -p "$TMP/fork"
             tar -xzf "$TMP/fork.tar.gz" -C "$TMP/fork"
             SRC="$(find "$TMP/fork" -maxdepth 1 -mindepth 1 -type d | head -n 1)"
@@ -729,6 +739,7 @@ final class LauncherModel: ObservableObject {
         if [ ! -x "$FORK/MetalSharp-Wine.app/Contents/MacOS/wine" ]; then
             echo "Downloading MetalSharp-Wine 15.0 arm64 (about 1.5 GB)..."
             curl -fL --retry 3 --progress-bar -o "$TMP/wine.zip" "\(wineArchiveURL)"
+            verify_sha "$TMP/wine.zip" "\(wineArchiveSHA256)"
             mkdir -p "$TMP/wine"
             ditto -x -k "$TMP/wine.zip" "$TMP/wine"
             APP="$(find "$TMP/wine" -maxdepth 3 -name 'MetalSharp-Wine.app' -type d | head -n 1)"

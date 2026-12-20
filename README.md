@@ -11,7 +11,7 @@ A small native macOS launcher for the community macOS VODKA fork. Named after sa
 
 ## Download & play
 
-1. Download `Sake-0.5.0.zip` from [Releases](https://github.com/silent9669/sake/releases)
+1. Download `Sake-0.5.1.zip` from [Releases](https://github.com/silent9669/sake/releases)
    and unzip it. Drag `Sake.app` to Applications. The app is ad-hoc signed, so on first launch
    right-click `Sake.app` → Open (or run `xattr -dr com.apple.quarantine Sake.app`).
 2. Open Sake. In Settings → Setup & Dependencies, click **Fetch Dependencies**.
