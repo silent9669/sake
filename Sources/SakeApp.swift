@@ -590,11 +590,18 @@ final class GameOptionsStore: ObservableObject {
     @Published private(set) var options: [GameOption] = []
     @Published private(set) var exists = false
     @Published var error: String?
-    let url: URL
+    private(set) var url: URL
     private var lines: [String] = []
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         url = home.appendingPathComponent(".cache/vodka-macos/data/7952987A/settings.ini")
+        load()
+    }
+
+    /// Edits another engine's file (each keeps its own beside its saves).
+    func use(_ file: URL) {
+        guard file != url else { return }
+        url = file
         load()
     }
 
@@ -825,6 +832,7 @@ final class LauncherModel: ObservableObject {
     @Published var fsr4: FSR4Mode = .off
     @Published var threadQoS: Bool = true
     @Published var keepAwake: Bool = true
+    @Published var sceneryFix: Bool = false
     @Published var frameCap: Int = 30
     @Published var frameGeneration: FrameGeneration = .off
     @Published var textureDetail: TextureDetailOption = .standard
@@ -841,6 +849,16 @@ final class LauncherModel: ObservableObject {
     @Published var submitAhead: Bool = false
     @Published var autoTune: Bool = false
     @Published var fullscreen: Bool = false
+    @Published var engine: Engine = .winmac {
+        didSet {
+            gameOptions.use(engine == .winmac ? WinMac.settingsFile(title: "7952987A")
+                : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/vodka-macos/data/7952987A/settings.ini"))
+        }
+    }
+    @Published var winmacPath = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("WinMac").path
+    var winmac: WinMac { WinMac(root: URL(fileURLWithPath: winmacPath)) }
+    /// Where the running engine writes its play logs.
+    var playLogs: URL { engine == .winmac ? winmac.logs : paths.playLogs }
     @Published var metalHUD: Bool = false
     @Published var textureMemory: String = ""
     @Published var lightTileFix: Bool = false
@@ -909,6 +927,7 @@ final class LauncherModel: ObservableObject {
         refreshDependencies()
         installHotKeyHandler()
         sessions.scan(paths.playLogs)
+        sessions.scan(winmac.logs)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             self?.checkForUpdates(silent: true)
         }
@@ -951,9 +970,8 @@ final class LauncherModel: ObservableObject {
             appendLog("Allow Sake in System Settings > Privacy & Security > Accessibility, then press ⌘, again.")
             return
         }
-        guard let game = NSWorkspace.shared.runningApplications.first(where: {
-            $0.bundleIdentifier == "com.metalsharp.wine" && $0.activationPolicy == .regular
-        }) else {
+        guard let game = NSWorkspace.shared.frontmostApplication,
+              game.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
             appendLog("⌘,: the game window was not found.")
             return
         }
@@ -978,10 +996,20 @@ final class LauncherModel: ObservableObject {
     }
 
     var canPlay: Bool {
-        gameReady && forkReady && wineReady && binaryReady && !isBusy && !isRunning
+        gameReady && engineReady && !isBusy && !isRunning
+    }
+
+    var engineReady: Bool {
+        engine == .winmac ? winmac.ready : forkReady && wineReady && binaryReady
     }
 
     var statusSummary: String {
+        if engine == .winmac {
+            if !winmac.installed { return "WinMac not installed" }
+            if !winmac.ready { return "WinMac not built" }
+            if gameExecutable == nil { return "Game not found" }
+            return missingFiles.isEmpty ? "Ready to play" : "Game files incomplete"
+        }
         if !forkReady { return "Runtime not installed" }
         if !wineReady { return "MetalSharp-Wine missing" }
         if toolkitVersion == "missing" { return "GPTK missing" }
@@ -1005,6 +1033,7 @@ final class LauncherModel: ObservableObject {
         fsr4 = d.string(forKey: "fsr4").flatMap(FSR4Mode.init(rawValue:)) ?? .off
         threadQoS = d.object(forKey: "threadQoS") as? Bool ?? true
         keepAwake = d.object(forKey: "keepAwake") as? Bool ?? true
+        sceneryFix = d.bool(forKey: "sceneryFix")
         frameCap = d.object(forKey: "frameCap") as? Int ?? 30
         frameGeneration = d.string(forKey: "frameGeneration").flatMap(FrameGeneration.init(rawValue:)) ?? .off
         textureDetail = d.string(forKey: "textureDetail").flatMap(TextureDetailOption.init(rawValue:)) ?? .standard
@@ -1021,6 +1050,8 @@ final class LauncherModel: ObservableObject {
         submitAhead = d.object(forKey: "submitAhead") as? Bool ?? false
         autoTune = d.object(forKey: "autoTune") as? Bool ?? false
         fullscreen = d.object(forKey: "fullscreen") as? Bool ?? false
+        if let path = d.string(forKey: "winmacPath") { winmacPath = path }
+        engine = d.string(forKey: "engine").flatMap(Engine.init) ?? (winmac.installed ? .winmac : .vodka)
         metalHUD = d.object(forKey: "metalHUD") as? Bool ?? false
         textureMemory = d.string(forKey: "textureMemory") ?? ""
         lightTileFix = d.object(forKey: "lightTileFix") as? Bool ?? false
@@ -1051,6 +1082,7 @@ final class LauncherModel: ObservableObject {
         d.set(fsr4.rawValue, forKey: "fsr4")
         d.set(threadQoS, forKey: "threadQoS")
         d.set(keepAwake, forKey: "keepAwake")
+        d.set(sceneryFix, forKey: "sceneryFix")
         d.set(frameCap, forKey: "frameCap")
         d.set(frameGeneration.rawValue, forKey: "frameGeneration")
         d.set(textureDetail.rawValue, forKey: "textureDetail")
@@ -1067,6 +1099,8 @@ final class LauncherModel: ObservableObject {
         d.set(submitAhead, forKey: "submitAhead")
         d.set(autoTune, forKey: "autoTune")
         d.set(fullscreen, forKey: "fullscreen")
+        d.set(engine.rawValue, forKey: "engine")
+        d.set(winmacPath, forKey: "winmacPath")
         d.set(metalHUD, forKey: "metalHUD")
         d.set(textureMemory, forKey: "textureMemory")
         d.set(lightTileFix, forKey: "lightTileFix")
@@ -1114,12 +1148,13 @@ final class LauncherModel: ObservableObject {
         case .custom:
             break
         }
-        frameGeneration = .off
+        // VODKA's frame generation hung the GPU; WinMac's is its measured default.
+        frameGeneration = engine == .winmac ? .x2 : .off
         textureDetail = .standard
         drawScale = .standard
         crowdDensity = .standard
         trafficDensity = .standard
-        graphicsAPI = .metal3
+        graphicsAPI = engine == .winmac ? .metal4 : .metal3
         rayTracing = true
         framePriority = true
         reducedPostFX = false
@@ -1474,6 +1509,13 @@ final class LauncherModel: ObservableObject {
                 if let v = metricValue(line, "dxr_builds_recorded=") { fps.dxrBuilds = v }
                 fps.history.append(present)
                 if fps.history.count > 48 { fps.history.removeFirst(fps.history.count - 48) }
+            } else if line.contains("metal frame summary") {
+                guard let rate = metricValue(line, " fps=") else { continue }
+                fps.renderFPS = rate
+                fps.presentFPS = rate
+                if let v = metricValue(line, "gpu_ms=") { fps.frameWaitMs = v }
+                fps.history.append(rate)
+                if fps.history.count > 48 { fps.history.removeFirst(fps.history.count - 48) }
             } else if line.contains("times between presents") {
                 if let p99 = metricValue(line, "99th") { fps.p99Ms = p99 }
                 if let longest = metricValue(line, "longest") { fps.longestMs = longest }
@@ -1749,6 +1791,7 @@ final class LauncherModel: ObservableObject {
         arguments: [String],
         environment: [String: String]? = nil,
         label: String,
+        directory: URL? = nil,
         markRunning: Bool = false,
         autoConfirm: Bool = false,
         completion: @escaping (Int32) -> Void
@@ -1761,7 +1804,9 @@ final class LauncherModel: ObservableObject {
             proc.executableURL = executable
             proc.arguments = arguments
         }
-        if FileManager.default.fileExists(atPath: paths.fork.path) {
+        if let directory {
+            proc.currentDirectoryURL = directory
+        } else if FileManager.default.fileExists(atPath: paths.fork.path) {
             proc.currentDirectoryURL = paths.fork
         }
         proc.environment = environment ?? baseEnvironment()
@@ -2017,6 +2062,7 @@ final class LauncherModel: ObservableObject {
     }
 
     func play() {
+        if engine == .winmac { return playWinMac() }
         guard forkReady, wineReady, binaryReady, gameReady, let exe = gameExecutable, !isBusy, !isRunning else {
             appendLog("Cannot play: \(statusSummary)")
             return
@@ -2112,6 +2158,140 @@ final class LauncherModel: ObservableObject {
         }
     }
 
+    // MARK: WinMac
+
+    /// Sake's settings as WinMac switches. Unset ones keep WinMac's measured defaults.
+    private var winmacEnvironment: [String: String] {
+        var env = baseEnvironment()
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+        env["WINMAC_GPU"] = "metal"
+        env["RAYS"] = rayTracing ? "1" : "0"
+        if rayTracing { env["RAYS_PLUS"] = "1" }
+        env["WINMAC_OUTPUT"] = "\(output.size.width)x\(output.size.height)"
+        switch renderScale {
+        case .auto, .balanced: break
+        case .native, .ultraQuality, .quality: env["WINMAC_UPSCALER_MODE"] = "quality"
+        case .performance, .ultraPerformance: env["WINMAC_UPSCALER_MODE"] = "50%"
+        }
+        env["WINMAC_METALFX_FG"] = frameGeneration == .off ? "0" : "1"
+        if graphicsAPI == .metal3 { env["WINMAC_METAL4_CMD"] = "0" }
+        if sceneryFix { env["WINMAC_WAIT_FOR_CULL"] = "1" }
+        env["WINMAC_FRAME_RATE"] = String(frameCap)
+        env["WINMAC_METAL_FPS_OVERLAY"] = perfOverlay ? "1" : "0"
+        if reducedPostFX { env["WINMAC_DEPTH_OF_FIELD"] = "0"; env["WINMAC_HEAT_HAZE"] = "0" }
+        if drawScale != .standard { env["WINMAC_DRAW_SCALE"] = drawScale.rawValue }
+        if crowdDensity != .standard { env["WINMAC_CROWD_DENSITY"] = crowdDensity.rawValue }
+        if trafficDensity != .standard { env["WINMAC_TRAFFIC_DENSITY"] = trafficDensity.rawValue }
+        if let folder = gameExecutable?.deletingLastPathComponent().path {
+            env["WINMAC_GAME_DIR"] = "Z:" + folder.replacingOccurrences(of: "/", with: "\\")
+        }
+        // WinMac reads a DualSense natively only when asked: without it the pad still moves the player, but the
+        // prompts stay key caps and there is no grip vibration or trigger feel. Prompts then follow the last
+        // device used; other pads get Wine's rumble.
+        env["WINMAC_DUALSENSE"] = "1"
+        env["WINMAC_PROMPTS"] = "auto"
+        env["WINMAC_PAD_RUMBLE"] = "1"
+        // Frames over 100 ms get a line naming where the time went: what the session report counts as stutters.
+        env["WINMAC_METAL_HITCH_MS"] = "100"
+        return env
+    }
+
+    private func playWinMac() {
+        guard winmac.ready, gameReady, let exe = gameExecutable, !isBusy, !isRunning else {
+            appendLog("Cannot play: \(statusSummary)")
+            return
+        }
+        saveSettings()
+        if !winmac.hasExitGame, let patch = Bundle.main.url(forResource: "exit_game", withExtension: "rs") {
+            do {
+                try winmac.addExitGame(source: patch)
+                appendLog("Adding Exit Game to the pause menu, then building WinMac (a few minutes)...")
+                run(executable: winmac.root.appendingPathComponent("tools/macos/winmac.sh"), arguments: ["--version"],
+                    environment: winmacEnvironment, label: "Build WinMac", directory: winmac.root) { [weak self] status in
+                    guard let self else { return }
+                    if status == 0 { self.startWinMac(exe) } else { self.appendLog("WinMac build failed with exit \(status).") }
+                }
+                return
+            } catch {
+                appendLog("Exit Game not added: \(error.localizedDescription). Quit with the window's close button.")
+            }
+        }
+        startWinMac(exe)
+    }
+
+    /// What WinMac's Metal pipelines were last built for: a new version, lighting or output size needs them again.
+    private var winmacPipelineKey: String { "\(winmac.version ?? "")|rays=\(rayTracing)|\(output.rawValue)" }
+
+    private func startWinMac(_ exe: URL) {
+        try? FileManager.default.createDirectory(at: winmac.logs, withIntermediateDirectories: true)
+        var env = winmacEnvironment
+        // WinMac's own start prepares shaders but leaves most graphics pipelines to be compiled the first time the
+        // game draws with them, a stutter each. Building all of them once before play (about 5 minutes) took a
+        // drive from 40-80 stutters over 100 ms in 4 minutes to 12.
+        let key = winmacPipelineKey
+        let prepare = prewarm && UserDefaults.standard.string(forKey: "winmacPipelines") != key
+        if prepare {
+            env["WINMAC_PREWARM"] = "full"
+            appendLog("Building every Metal pipeline before play (about 5 minutes, once per WinMac version and setting).")
+        }
+        let log = winmac.logs.appendingPathComponent("play-winmac-\(Int(Date().timeIntervalSince1970)).log")
+        fps.reset()
+        fps.mode = .off
+        metricsBuffer = ""
+        appendLog("Launching \(exe.lastPathComponent) on WinMac \(winmac.version ?? "") with \(preset.rawValue) preset.")
+        startGameSession()
+        run(executable: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "exec \"$0\" \"$1\" > \"$2\" 2>&1", winmac.launcher.path, exe.path, log.path],
+            environment: env, label: "Game", directory: winmac.root, markRunning: true) { [weak self] status in
+            self?.endWinMacWine()
+            if prepare, status == 0 { UserDefaults.standard.set(key, forKey: "winmacPipelines") }
+            self?.appendLog(status == 0 ? "Game exited normally." : "Game exited with code \(status).")
+        }
+    }
+
+    /// Downloads WinMac's latest release (checked against GitHub's SHA-256), lays it over the checkout while
+    /// keeping its builds, logs and config, adds Exit Game, then runs its setup.sh (only changed parts rebuild).
+    func installWinMac() {
+        let script = """
+        set -e
+        ROOT="$1"; TMP=$(mktemp -d)
+        trap 'rm -rf "$TMP"' EXIT
+        curl -fsSL "\(WinMac.releaseAPI)" > "$TMP/release.json"
+        set -- $(/usr/bin/python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); a=[x for x in d["assets"] if x["name"].endswith("-macOS-arm64.zip")][0]; print(d["tag_name"], a["browser_download_url"], a["digest"].split(":")[1])' "$TMP/release.json") "$ROOT"
+        TAG="$1"; URL="$2"; SUM="$3"; ROOT="$4"
+        echo "Downloading WinMac $TAG..."
+        curl -fL --progress-bar -o "$TMP/winmac.zip" "$URL"
+        echo "$SUM  $TMP/winmac.zip" | shasum -a 256 -c
+        ditto -x -k "$TMP/winmac.zip" "$TMP/x"
+        mkdir -p "$ROOT"
+        rsync -a --exclude /target --exclude /bench-logs --exclude /winmac.toml "$TMP/x/WinMac/" "$ROOT/"
+        xattr -dr com.apple.quarantine "$ROOT" 2>/dev/null || true
+        """
+        appendLog("Install WinMac: download, verify, then build (about an hour the first time).")
+        run(executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script, "sh", winmac.root.path],
+            label: "Install WinMac", directory: FileManager.default.homeDirectoryForCurrentUser) { [weak self] status in
+            guard let self else { return }
+            guard status == 0 else { return self.appendLog("WinMac download failed with exit \(status).") }
+            if let patch = Bundle.main.url(forResource: "exit_game", withExtension: "rs") {
+                do { try self.winmac.addExitGame(source: patch) } catch { self.appendLog("Exit Game not added: \(error.localizedDescription)") }
+            }
+            self.run(executable: URL(fileURLWithPath: "/bin/zsh"), arguments: [self.winmac.setup.path],
+                     environment: self.winmacEnvironment, label: "WinMac setup", directory: self.winmac.root) { [weak self] status in
+                self?.refreshStatusSilently()
+                self?.appendLog(status == 0 ? "WinMac is ready." : "WinMac setup failed with exit \(status). See the log above.")
+            }
+        }
+    }
+
+    /// Ends what WinMac's Wine still runs in its prefix (closing the window leaves helpers behind).
+    private func endWinMacWine() {
+        let kill = Process()
+        kill.executableURL = winmac.wineserver
+        kill.arguments = ["-k"]
+        kill.environment = ["WINEPREFIX": winmac.prefix.path]
+        try? kill.run()
+    }
+
     /// The game writes its frame-rate lines to its own play log, not to our pipe: follow that file
     /// for the HUD, and keep Sake out of App Nap so it stays responsive while the game has focus.
     private func startGameSession() {
@@ -2120,7 +2300,8 @@ final class LauncherModel: ObservableObject {
         tailStart = Date()
         sessionSettings = settingsSnapshot
         gameActivity = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiated, .latencyCritical], reason: "Game running")
+            options: keepAwake ? [.userInitiated, .latencyCritical, .idleDisplaySleepDisabled] : [.userInitiated, .latencyCritical],
+            reason: "Game running")
         setGameHotKeys(true)
         tailTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.pollPlayLog() }
@@ -2139,7 +2320,7 @@ final class LauncherModel: ObservableObject {
         gameOptions.load()
         guard let played = sessionSettings else { return }
         sessionSettings = nil
-        sessions.scan(paths.playLogs, settings: played, since: tailStart) { [weak self] made in
+        sessions.scan(playLogs, settings: played, since: tailStart) { [weak self] made in
             guard let self, let report = made.first else { return }
             self.appendLog("Session: \(Int(report.realFPS.rounded())) FPS in gameplay, \(report.bottleneck(goal: self.frameCap).title).")
             guard self.autoTune else { return }
@@ -2166,11 +2347,12 @@ final class LauncherModel: ObservableObject {
         guard let proc = process, proc.isRunning else { return }
         appendLog("Stopping...")
         proc.terminate()
+        if engine == .winmac { endWinMacWine() }
     }
 
     func openLogs() {
-        try? FileManager.default.createDirectory(at: paths.playLogs, withIntermediateDirectories: true)
-        NSWorkspace.shared.open(paths.playLogs)
+        try? FileManager.default.createDirectory(at: playLogs, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(playLogs)
     }
 
     func openCache() {
@@ -2186,7 +2368,7 @@ final class LauncherModel: ObservableObject {
     private func latestPlayLog() -> URL? {
         let fm = FileManager.default
         let items = (try? fm.contentsOfDirectory(
-            at: paths.playLogs, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
+            at: playLogs, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
         let logs = items.filter { $0.lastPathComponent.hasPrefix("play-") && $0.pathExtension == "log" }
         return logs.max { a, b in
             let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
@@ -2683,7 +2865,18 @@ struct ContentView: View {
     }
 
     private var checks: [ReadinessCheck] {
-        [
+        if model.engine == .winmac {
+            let w = model.winmac
+            return [
+                ReadinessCheck(ok: w.installed, title: "WinMac", detail: w.installed ? "\(w.version ?? "?") at \(w.root.path)" : "Install below"),
+                ReadinessCheck(ok: w.ready, title: "Wine, D3DMetal and Metal bridge", detail: w.ready ? "Built" : "Needs Apple's Game Porting Toolkit .dmg in Downloads, then Install"),
+                ReadinessCheck(ok: w.hasExitGame, title: "Exit Game in the pause menu", detail: w.hasExitGame ? "Added" : "Added on next Play"),
+                ReadinessCheck(ok: model.gameReady, title: "Game files",
+                               detail: model.gameExecutable == nil ? "Not found"
+                                   : model.missingFiles.isEmpty ? "Complete" : "Missing \(model.missingFiles.joined(separator: ", "))"),
+            ]
+        }
+        return [
             ReadinessCheck(ok: model.forkReady, title: "VODKA runtime", detail: model.paths.fork.path),
             ReadinessCheck(ok: model.runtimeCurrent, title: "Runtime version",
                            detail: model.runtimeCurrent ? "Current" : "Update with Fetch Dependencies (fixes a crash)"),
@@ -2701,7 +2894,7 @@ struct ContentView: View {
     }
 
     private var playIssues: [ReadinessCheck] {
-        checks.filter { !$0.ok && $0.title != "D3D12 and DXR probe" && $0.title != "Saved game config" }
+        checks.filter { !$0.ok && !["D3D12 and DXR probe", "Saved game config", "Exit Game in the pause menu"].contains($0.title) }
     }
 
     private var keysCheck: ReadinessCheck {
@@ -2729,7 +2922,40 @@ struct ContentView: View {
 
     // MARK: Performance
 
-    private var performancePane: some View {
+    @ViewBuilder private var performancePane: some View {
+        if model.engine == .winmac { winmacPerformance } else { vodkaPerformance }
+    }
+
+    private var winmacPerformance: some View {
+        TwoColumnForm {
+            Section {
+                Picker(selection: $model.preset) {
+                    ForEach(Preset.allCases) { Label($0.rawValue, systemImage: $0.symbol).tag($0) }
+                } label: {
+                    Label("Preset", systemImage: model.preset.symbol)
+                }
+            }
+            Section("Frames") {
+                picker("Frame generation", "square.stack.3d.forward.dottedline", \.frameGeneration, [.off, .x2],
+                       help: "MetalFX makes a frame between every two the game renders: twice the frames shown.") { $0.label }
+                picker("Frame-rate limit", "speedometer", \.frameCap, [20, 25, 30, 35, 40, 45, 60]) { "\($0) FPS" }
+                picker("Graphics API", "cpu", \.graphicsAPI, GraphicsAPI.allCases) { $0 == .metal4 ? "Metal 4" : "Metal 3" }
+            }
+        } right: {
+            Section("Picture") {
+                toggle("Scenery flicker fix", "tree", \.sceneryFix,
+                       help: "For distant trees and buildings that blink once a second (seen on M3 and M4 chips).")
+                toggle("Frame-rate counter", "gauge.with.needle", \.perfOverlay)
+            }
+            Section("Session") {
+                toggle("Build all pipelines before play", "flame", \.prewarm,
+                       help: "About 5 minutes once per WinMac version, lighting and output size. Far fewer stutters while driving.")
+                toggle("Keep Mac awake", "cup.and.saucer", \.keepAwake)
+            }
+        }
+    }
+
+    private var vodkaPerformance: some View {
         TwoColumnForm {
             Section {
                 Picker(selection: $model.preset) {
@@ -2791,7 +3017,16 @@ struct ContentView: View {
                 }
             }
             Section("Runtime") {
+                Picker(selection: Binding(get: { model.engine }, set: { model.engine = $0; model.applyPreset(model.preset); model.saveSettings(); model.refreshStatusSilently() })) {
+                    ForEach(Engine.allCases) { Text($0.label).tag($0) }
+                } label: { Label("Engine", systemImage: "cpu.fill") }
                 ForEach(checks) { StatusRow(check: $0) }
+                if model.engine == .winmac {
+                    Button(model.winmac.installed ? "Update WinMac" : "Install WinMac", systemImage: "arrow.down.circle") {
+                        model.installWinMac()
+                    }
+                    .disabled(model.isBusy || model.isRunning)
+                }
                 HStack {
                     StatusRow(check: keysCheck)
                     if !model.keysAllowed {

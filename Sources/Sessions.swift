@@ -178,6 +178,25 @@ enum SessionAnalyzer {
                 draws.append(d)
                 if (v["generated_fps"] ?? 0) > 0.5 { generated = true }
                 samples.append(SessionSample(minute: at.timeIntervalSince(first ?? at) / 60, fps: present))
+            } else if line.contains("metal frame summary") {
+                // WinMac: one line per 5 s, the title's own frames and the GPU's time per frame. Menus and
+                // loading screens keep the GPU under 15 ms a frame.
+                let v = values(line)
+                guard let rate = v["fps"], let gpu = v["gpu_ms"], gpu >= 15, let at else { continue }
+                if gameplayStart == nil { gameplayStart = at }
+                for _ in 0..<5 {
+                    fps.append(generated ? rate * 2 : rate)
+                    render.append(rate)
+                    busy.append(gpu)
+                    submit.append(v["present_ms"] ?? 0)
+                }
+                samples.append(SessionSample(minute: at.timeIntervalSince(first ?? at) / 60, fps: rate))
+            } else if line.contains("metal hitch:"), gameplayStart != nil {
+                let dt = values(line)["ms"] ?? 0
+                if dt >= 100 { stutters += 1 }
+                worst = max(worst, dt)
+            } else if line.contains("Frame Generation active") {
+                generated = true
             } else if line.contains("hitch: frame interval"), gameplayStart != nil {
                 let v = values(line)
                 let dt = v["dt_ms"] ?? 0

@@ -1,24 +1,44 @@
 # Sake
 
-A native macOS launcher for the [VODKA](https://github.com/mathiash98/vodka-macos) runtime on Apple silicon.
-Sake sets up the runtime, launches your game, reads every play session's log and tunes the settings toward
+A native macOS launcher for Apple silicon that runs the game on [WinMac](https://github.com/sahib453/WinMac)
+(its own Metal backend, the default) or the [VODKA](https://github.com/mathiash98/vodka-macos) runtime.
+Sake sets up the engine, launches your game, reads every play session's log and tunes the settings toward
 the frame rate you want.
 
 ![Play](docs/play.png)
 
 ## Install
 
-1. Download `Sake-0.8.4.dmg` from [Releases](https://github.com/silent9669/sake/releases/latest) and drag
+1. Download `Sake-0.9.0.dmg` from [Releases](https://github.com/silent9669/sake/releases/latest) and drag
    **Sake** to **Applications**. A zip is attached too.
 2. First launch only: open Sake, click **Done** when macOS says it cannot verify the app, then go to
    **System Settings → Privacy & Security → Open Anyway**.
-3. In **Setup**, click **Fetch Dependencies**. Sake downloads the VODKA runtime, MetalSharp Wine and a
-   checksum-verified `d3dcompiler_47.dll`, and installs missing Homebrew tools. Wine is about 1.5 GB.
-4. Choose your own unpacked game folder, click **Run Auto Setup** once, then **Play**.
+3. Download Apple's [Game Porting Toolkit](https://developer.apple.com/games/game-porting-toolkit/) `.dmg`
+   (4.0 beta 3 or newer, free Apple account) and leave it unopened in **Downloads**.
+4. In **Setup**, click **Install WinMac**. Sake downloads the latest release, checks it against GitHub's
+   SHA-256 and builds it with WinMac's own `setup.sh`: about an hour and 15 GB the first time.
+5. Choose your own unpacked game folder, then **Play**. The first start builds every Metal pipeline (about
+   5 minutes) so they don't compile mid-drive.
+
+For VODKA instead, pick it as **Engine** in Setup, click **Fetch Dependencies**, then **Run Auto Setup**.
 
 Game files are not included. Sake never downloads them.
 
 ## Features
+
+**WinMac engine**
+- Sake passes its settings to WinMac as launch switches: ray tracing (hardware rays), output size, render
+  quality, frame generation, frame-rate limit, Metal 4 or 3, draw distance, crowds, traffic and screen effects.
+- **Build all pipelines before play**: WinMac's own start leaves most graphics pipelines to compile the first
+  time they draw, a stutter each. Sake builds all of them once per WinMac version, lighting and output size.
+  On an M3 Pro, a 4-minute drive went from 40–80 frames over 100 ms to 12.
+- **Exit Game in the pause menu**: Sake adds a small module to WinMac (`Resources/WinMac/exit_game.rs`) so
+  Pause → Game → Exit Game quits instead of loading the last save. Sake ends WinMac's leftover Wine processes
+  when the game closes.
+- **DualSense**: read natively, so the button prompts follow the last device used, with grip vibration and
+  trigger feel. Other controllers get vibration too.
+- Presets use WinMac's measured defaults: Metal 4 and 2× MetalFX frame generation.
+- Sessions, tuning and Game Settings (WinMac's `settings.ini`, the same file its F10 menu writes) work as with VODKA.
 
 **Play**
 - One Play button, a frame-rate goal (20, 30, 40 or 60 FPS) and the controls that matter most:
@@ -93,7 +113,9 @@ Set `SAKE_FORK` to use another checkout.
 
 ## Credits
 
-- [mathiash98/vodka-macos](https://github.com/mathiash98/vodka-macos): the macOS runtime Sake launches
+- [sahib453/WinMac](https://github.com/sahib453/WinMac): the default engine (GPL-3.0). Sake's Exit Game module
+  for it is adapted from earlier GPL-3.0-or-later projects and keeps that licence.
+- [mathiash98/vodka-macos](https://github.com/mathiash98/vodka-macos): the VODKA engine
 - [skuza-oss/vodka](https://github.com/skuza-oss/vodka): the upstream project
 - [MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine) and Apple's Game Porting Toolkit
 
