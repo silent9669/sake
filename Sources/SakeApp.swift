@@ -333,24 +333,25 @@ enum DensityOption: String, CaseIterable, Identifiable {
     var label: String { self == .standard ? "Default" : "\(Int((Double(rawValue) ?? 1) * 100))%" }
 }
 
+/// F9 cycles Details → Compact → Hide.
 enum HUDMode: CaseIterable {
-    case off
-    case simple
     case full
+    case simple
+    case off
 
     var label: String {
         switch self {
-        case .off: return "Off"
-        case .simple: return "Simple"
-        case .full: return "Full"
+        case .full: return "Details"
+        case .simple: return "Compact"
+        case .off: return "Hide"
         }
     }
 
     var next: HUDMode {
         switch self {
-        case .off: return .simple
-        case .simple: return .full
-        case .full: return .off
+        case .full: return .simple
+        case .simple: return .off
+        case .off: return .full
         }
     }
 }
@@ -506,26 +507,24 @@ struct GameOption: Identifiable {
     let values: [String]
     let untested: Bool
     let line: Int
+    let applies: String
+    let gameDefault: String?
     var value: String
     var id: String { key }
 
+    /// Group for the untested engine overrides on the Advanced tab.
     var category: String {
-        if !untested {
-            switch key {
-            case _ where key.hasPrefix("hdr"), "sync_interval", "gamma": return "Display"
-            case "scaling_mode", "taa", "scene_scale", "upscaler_sharpening": return "Image"
-            case _ where key.hasPrefix("motion_blur"), "vignette", "aim_vignette", "dark_edges", "rain_fix": return "Effects"
-            case _ where key.hasPrefix("first_person"): return "Camera"
-            case _ where key.contains("_stick_"): return "Controller"
-            default: return "Overlay"
-            }
+        if key.hasPrefix("water") || key.contains("reflection") || key.contains("mirror") || key.hasPrefix("ssro") {
+            return "Water and reflections"
         }
-        if key.hasPrefix("water") { return "Water" }
-        if key.contains("shadow") || key.hasPrefix("rt_") { return "Shadows" }
-        if key.contains("tex") || key.contains("mip") || key.hasPrefix("decoration") { return "Textures" }
-        if ["lod", "grass", "tree", "imposter", "vehicle", "ped_", "cull", "fur", "hair", "damage",
-            "deepsurface", "pom", "decal", "tessellation"].contains(where: key.contains) { return "World Detail" }
-        return "Lighting & Effects"
+        if key.contains("shadow") || key.hasPrefix("rt_") || key.hasPrefix("bvh") { return "Shadows and ray tracing" }
+        if key.contains("tex") || key.contains("mip") || key.hasPrefix("decoration") || key.contains("lod")
+            || key.hasPrefix("grass") || key.contains("cull") || key.hasPrefix("imposter") || key.hasPrefix("sharpen") {
+            return "Textures and distance"
+        }
+        if ["tree", "vehicle", "ped_", "fur", "hair", "damage", "deepsurface", "pom", "decal", "tessellation",
+            "particle", "weapon"].contains(where: key.contains) { return "World, vehicles and people" }
+        return "Lighting and fog"
     }
 }
 
@@ -533,8 +532,8 @@ struct GameOption: Identifiable {
 /// Options Sake launches with its own controls, and NVIDIA-only options, are left out.
 @MainActor
 final class GameOptionsStore: ObservableObject {
-    static let categories = ["Display", "Image", "Effects", "Camera", "Controller", "Overlay",
-                             "Shadows", "Textures", "World Detail", "Water", "Lighting & Effects"]
+    nonisolated static let untestedCategories = ["Shadows and ray tracing", "Lighting and fog", "Water and reflections",
+                                     "Textures and distance", "World, vehicles and people"]
     private static let hidden: Set<String> = [
         "resolution", "display_mode", "frame_rate", "upscaler", "upscaler_mode", "frame_generation",
         "texture_detail", "draw_scale", "crowd_density", "traffic_density", "depth_of_field", "heat_haze",
@@ -583,14 +582,25 @@ final class GameOptionsStore: ObservableObject {
             guard !key.isEmpty, !Self.hidden.contains(key),
                   let valuesLine = comments.first(where: { $0.hasPrefix("Values: ") }) else { continue }
             var list = String(valuesLine.dropFirst("Values: ".count))
-            if let end = list.range(of: ". Takes effect") { list.removeSubrange(end.lowerBound...) }
+            var applies = "Right away"
+            if let end = list.range(of: ". Takes effect") {
+                let when = list[end.upperBound...]
+                if when.hasPrefix(" at the next start") { applies = "Next launch" }
+                else if when.contains("resources again") { applies = "Right away, after a short pause" }
+                list.removeSubrange(end.lowerBound...)
+            }
             let values = list.components(separatedBy: ", ").flatMap(Self.expand)
             let split = head.range(of: ". ")
             let label = split.map { String(head[..<$0.lowerBound]) } ?? head
             let about = split.map { String(head[$0.upperBound...]) } ?? ""
             let value = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
-            parsed.append(GameOption(key: key, label: label, about: about, values: values,
-                                     untested: untested, line: index, value: value.isEmpty ? "default" : value))
+            var standard: String?
+            if let r = about.range(of: #"default is ([^.)]+)"#, options: .regularExpression) {
+                standard = String(about[r].dropFirst("default is ".count))
+            }
+            parsed.append(GameOption(key: key, label: label, about: about, values: values, untested: untested,
+                                     line: index, applies: applies, gameDefault: standard,
+                                     value: value.isEmpty ? "default" : value))
         }
         options = parsed
     }
@@ -638,6 +648,74 @@ sys.path.insert(0, os.path.dirname(path))
 spec.loader.exec_module(mod)
 mod.SETTINGS.update(json.loads(os.environ.get("SAKE_RUNTIME_SETTINGS", "{}")))
 mod.setup.SERIES_S_SCALES.update(json.loads(os.environ.get("SAKE_RENDER_SCALES", "{}")))
+
+def sake_icon(exe, ico):
+    # Wine's Dock icon is the first icon group of the running executable. Add one, as a new
+    # .rsrc section, to the private copy the translator has just verified and put in place.
+    import struct
+    b = bytearray(open(exe, "rb").read())
+    pe = struct.unpack_from("<I", b, 0x3C)[0]
+    nsec, = struct.unpack_from("<H", b, pe + 6)
+    opt = pe + 24
+    if struct.unpack_from("<H", b, opt)[0] != 0x20B or struct.unpack_from("<II", b, opt + 112 + 16) != (0, 0):
+        return
+    salign, falign = struct.unpack_from("<II", b, opt + 32)
+    table = opt + struct.unpack_from("<H", b, pe + 20)[0]
+    raws = [struct.unpack_from("<I", b, table + 40 * i + 20)[0] for i in range(nsec)]
+    header = table + 40 * nsec
+    if header + 40 > min([r for r in raws if r] + [struct.unpack_from("<I", b, opt + 60)[0]]) or any(b[header:header + 40]):
+        return
+    icon = open(ico, "rb").read()
+    count = struct.unpack_from("<H", icon, 4)[0]
+    images = []
+    for i in range(count):
+        w, h, _, _, planes, bits, size, offset = struct.unpack_from("<BBBBHHII", icon, 6 + 16 * i)
+        images.append((w, h, planes, bits, icon[offset:offset + size]))
+    group = struct.pack("<HHH", 0, 1, count) + b"".join(
+        struct.pack("<BBBBHHIH", w, h, 0, 0, planes, bits, len(data), i + 1) for i, (w, h, planes, bits, data) in enumerate(images))
+    end = max(struct.unpack_from("<I", b, table + 40 * i + 12)[0] + struct.unpack_from("<I", b, table + 40 * i + 8)[0] for i in range(nsec))
+    va = (end + salign - 1) // salign * salign
+    # Directories: root (2 types), RT_ICON names, RT_GROUP_ICON name, one language each, then data entries.
+    root, icons_dir, group_dir = 0, 32, 32 + 16 + 8 * count
+    langs = group_dir + 24
+    entries = langs + 24 * (count + 1)
+    blobs = entries + 16 * (count + 1)
+    rsrc = bytearray(blobs)
+    def directory(at, items):
+        struct.pack_into("<IIHHHH", rsrc, at, 0, 0, 0, 0, 0, len(items))
+        for n, (ident, target) in enumerate(items):
+            struct.pack_into("<II", rsrc, at + 16 + 8 * n, ident, target)
+    directory(root, [(3, 0x80000000 | icons_dir), (14, 0x80000000 | group_dir)])
+    directory(icons_dir, [(i + 1, 0x80000000 | (langs + 24 * i)) for i in range(count)])
+    directory(group_dir, [(1, 0x80000000 | (langs + 24 * count))])
+    for i, data in enumerate([img[4] for img in images] + [group]):
+        directory(langs + 24 * i, [(0x409, entries + 16 * i)])
+        while len(rsrc) % 8:
+            rsrc.append(0)
+        struct.pack_into("<IIII", rsrc, entries + 16 * i, va + len(rsrc), len(data), 0, 0)
+        rsrc += data
+    raw = (len(b) + falign - 1) // falign * falign
+    size = (len(rsrc) + falign - 1) // falign * falign
+    b += bytes(raw - len(b)) + rsrc + bytes(size - len(rsrc))
+    b[header:header + 40] = struct.pack("<8sIIIIIIHHI", b".rsrc", len(rsrc), va, size, raw, 0, 0, 0, 0, 0x40000040)
+    struct.pack_into("<H", b, pe + 6, nsec + 1)
+    struct.pack_into("<I", b, opt + 8, struct.unpack_from("<I", b, opt + 8)[0] + size)
+    struct.pack_into("<I", b, opt + 56, (va + len(rsrc) + salign - 1) // salign * salign)
+    struct.pack_into("<II", b, opt + 112 + 16, va, len(rsrc))
+    open(exe, "wb").write(b)
+
+if os.environ.get("SAKE_GAME_ICON"):
+    import pathlib
+    _replace = pathlib.Path.replace
+    def _with_icon(self, target):
+        result = _replace(self, target)
+        if pathlib.Path(target).name == "vodka.exe":
+            try:
+                sake_icon(str(target), os.environ["SAKE_GAME_ICON"])
+            except Exception as exc:
+                print(f"Sake: game icon not added: {exc}", flush=True)
+        return result
+    pathlib.Path.replace = _with_icon
 sys.argv = [path] + sys.argv[2:]
 try:
     mod.main()
@@ -1828,6 +1906,7 @@ final class LauncherModel: ObservableObject {
         if crowdDensity != .standard { runtime["LARP_CROWD_DENSITY"] = crowdDensity.rawValue }
         if trafficDensity != .standard { runtime["LARP_TRAFFIC_DENSITY"] = trafficDensity.rawValue }
         env["SAKE_RUNTIME_SETTINGS"] = settingsJSON(runtime)
+        if let icon = GameIcon.prepare(for: exe) { env["SAKE_GAME_ICON"] = icon.path }
         fps.reset()
         fps.mode = perfOverlay ? .full : .off
         metricsBuffer = ""
@@ -2198,9 +2277,8 @@ struct FPSGraph: View {
 enum Pane: String, CaseIterable, Identifiable, Hashable {
     case play = "Play"
     case sessions = "Sessions"
-    case graphics = "Graphics"
+    case gameOptions = "Game Settings"
     case performance = "Performance"
-    case gameOptions = "Game Options"
     case setup = "Setup"
     case log = "Log"
 
@@ -2210,7 +2288,6 @@ enum Pane: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .play: return "gamecontroller"
         case .sessions: return "chart.xyaxis.line"
-        case .graphics: return "sparkles.tv"
         case .performance: return "gauge.with.dots.needle.67percent"
         case .gameOptions: return "slider.horizontal.3"
         case .setup: return "wrench.and.screwdriver"
@@ -2218,7 +2295,7 @@ enum Pane: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
-    static let game: [Pane] = [.play, .sessions, .graphics, .performance, .gameOptions]
+    static let game: [Pane] = [.play, .sessions, .gameOptions, .performance]
     static let system: [Pane] = [.setup, .log]
 }
 
@@ -2369,9 +2446,8 @@ struct ContentView: View {
             HomeView(model: model, sessions: model.sessions, issues: playIssues, scale: s,
                      openSessions: { pane = .sessions }, openSetup: { pane = .setup })
         case .sessions: SessionsView(model: model, store: model.sessions)
-        case .graphics: graphicsPane
         case .performance: performancePane
-        case .gameOptions: GameOptionsView(store: model.gameOptions, locked: model.isRunning)
+        case .gameOptions: GameSettingsView(model: model, store: model.gameOptions, sessions: model.sessions)
         case .setup: setupPane
         case .log: LogView(store: model.log, fontSize: 12 * s)
         }
@@ -2401,7 +2477,7 @@ struct ContentView: View {
         checks.filter { !$0.ok && $0.title != "D3D12 and DXR probe" && $0.title != "Saved game config" }
     }
 
-    // MARK: Graphics
+    // MARK: Rows
 
     private func toggle(_ title: String, _ symbol: String, _ keyPath: ReferenceWritableKeyPath<LauncherModel, Bool>,
                         help: String = "") -> some View {
@@ -2417,57 +2493,6 @@ struct ContentView: View {
             Label(title, systemImage: symbol)
         }
         .help(help)
-    }
-
-    private var graphicsPane: some View {
-        TwoColumnForm {
-            Section("Display") {
-                picker("Output", "display", \.output, OutputSize.allCases) { $0.label }
-                toggle("Fullscreen", "arrow.up.left.and.arrow.down.right", \.fullscreen,
-                       help: "Starts borderless fullscreen. Option-Return switches while playing.")
-                picker("Render scale", "square.resize", \.renderScale, RenderScale.allCases,
-                       help: "The size the game draws at before upscaling. Lower is faster when the GPU is the limit.") { $0.label }
-                LabeledContent {
-                    Text(model.renderResolution).monospacedDigit()
-                } label: {
-                    Label("Render resolution", systemImage: "ruler")
-                }
-                picker("Upscaler", "wand.and.stars", \.fsr4, FSR4Mode.allCases) { $0.label }
-            }
-            Section {
-                picker("Frame cap", "speedometer", \.frameCap, [20, 30, 40, 60]) { "\($0) FPS" }
-                toggle("VSync", "arrow.left.and.right.righttriangle.left.righttriangle.right", \.vsync)
-                picker("Frame generation", "rectangle.stack", \.frameGeneration, FrameGeneration.allCases) { $0.label }
-            } header: {
-                Text("Frame Rate")
-            } footer: {
-                if model.frameGeneration != .off {
-                    Label("Frame generation has caused GPU hangs with this runtime.", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                }
-            }
-        } right: {
-            Section("Quality") {
-                toggle("Ray tracing", "light.beacon.max", \.rayTracing,
-                       help: "Off skips ray-traced lighting work, the largest GPU cost.")
-                picker("Texture detail", "photo", \.textureDetail, TextureDetailOption.allCases) { $0.label }
-                picker("Texture memory", "memorychip", \.textureMemory, ["", "1024", "2048", "4096"],
-                       help: "Keeps more sharp texture levels in memory. Uses RAM, not GPU time.") {
-                    $0.isEmpty ? "Auto" : "\((Int($0) ?? 0) / 1024) GB"
-                }
-                picker("Draw distance", "mountain.2", \.drawScale, DrawScaleOption.allCases) { $0.label }
-                picker("Crowd density", "figure.walk", \.crowdDensity, DensityOption.allCases) { $0.label }
-                picker("Traffic density", "car", \.trafficDensity, DensityOption.allCases) { $0.label }
-                Toggle(isOn: Binding(get: { !model.reducedPostFX }, set: { model.setOption(\.reducedPostFX, !$0) })) {
-                    Label("Depth of field and heat haze", systemImage: "camera.filters")
-                }
-                .help("Turning these off recompiles some shaders once on the next start.")
-            }
-            Section("Fixes") {
-                toggle("Fix lights vanishing in tiles", "lightbulb.max", \.lightTileFix,
-                       help: "Draws light tiles more carefully so lights do not drop out in squares. Costs some GPU time.")
-            }
-        }
     }
 
     // MARK: Performance
@@ -2509,7 +2534,7 @@ struct ContentView: View {
             Section("Session") {
                 toggle("Keep Mac awake", "cup.and.saucer", \.keepAwake)
                 toggle("Show FPS overlay at launch", "gauge.with.needle", \.perfOverlay,
-                       help: "F9 cycles the overlay while playing: Off, Simple, Full.")
+                       help: "F9 cycles the overlay while playing: Details, Compact, Hide.")
                 toggle("Apple Metal HUD", "chart.bar.doc.horizontal", \.metalHUD,
                        help: "Apple's own overlay with GPU time, top right of the game.")
             }
@@ -2583,90 +2608,6 @@ struct ContentView: View {
 }
 
 // MARK: - Game options
-
-struct GameOptionsView: View {
-    @ObservedObject var store: GameOptionsStore
-    let locked: Bool
-    @State private var query = ""
-    @State private var showUntested = false
-
-    private var visible: [GameOption] {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        return store.options.filter { option in
-            (showUntested || !option.untested)
-                && (q.isEmpty || option.label.lowercased().contains(q) || option.key.contains(q)
-                    || option.about.lowercased().contains(q))
-        }
-    }
-
-    var body: some View {
-        Group {
-            if store.exists {
-                TwoColumnForm {
-                    Section {
-                        Toggle(isOn: $showUntested) {
-                            Label("Show untested options", systemImage: "flask")
-                        }
-                        .help("Settings the game reads whose effect on Mac has not been measured.")
-                    } footer: {
-                        if locked {
-                            Text("While playing, change options in game with F10.").foregroundStyle(.secondary)
-                        } else if let error = store.error {
-                            Text(error).foregroundStyle(.red)
-                        }
-                    }
-                    ForEach(columns.left, id: \.self) { section($0) }
-                } right: {
-                    ForEach(columns.right, id: \.self) { section($0) }
-                }
-                .disabled(locked)
-            } else {
-                ContentUnavailableView("No Game Options Yet", systemImage: "slider.horizontal.3",
-                                       description: Text("Play once and the game creates its options."))
-            }
-        }
-        .searchable(text: $query, placement: .toolbar, prompt: "Search options")
-        .onAppear { store.load() }
-    }
-
-    /// Categories split into two columns of about the same number of rows, in order.
-    private var columns: (left: [String], right: [String]) {
-        let groups = GameOptionsStore.categories.map { c in (c, visible.filter { $0.category == c }.count) }.filter { $0.1 > 0 }
-        let total = groups.reduce(0) { $0 + $1.1 + 2 }
-        var left: [String] = []
-        var count = 2
-        for (name, n) in groups {
-            if count + n / 2 >= total / 2 { break }
-            left.append(name)
-            count += n + 2
-        }
-        return (left, groups.map(\.0).filter { !left.contains($0) })
-    }
-
-    private func section(_ category: String) -> some View {
-        Section(category) {
-            ForEach(visible.filter { $0.category == category }) { row($0) }
-        }
-    }
-
-    private func row(_ option: GameOption) -> some View {
-        Picker(selection: Binding(get: { option.value }, set: { store.set(option.key, to: $0) })) {
-            ForEach(option.values, id: \.self) { Text(Self.display($0)).tag($0) }
-        } label: {
-            Text(option.label)
-                .fontWeight(option.value == "default" ? .regular : .semibold)
-        }
-        .help(option.about)
-        .contextMenu {
-            Button("Reset to Default") { store.set(option.key, to: "default") }
-                .disabled(option.value == "default")
-        }
-    }
-
-    static func display(_ value: String) -> String {
-        value.prefix(1).uppercased() + value.dropFirst()
-    }
-}
 
 // MARK: - Log
 

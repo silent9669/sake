@@ -8,7 +8,7 @@ the frame rate you want.
 
 ## Install
 
-1. Download `Sake-0.8.0.dmg` from [Releases](https://github.com/silent9669/sake/releases/latest) and drag
+1. Download `Sake-0.8.1.dmg` from [Releases](https://github.com/silent9669/sake/releases/latest) and drag
    **Sake** to **Applications**. A zip is attached too.
 2. First launch only: open Sake, click **Done** when macOS says it cannot verify the app, then go to
    **System Settings → Privacy & Security → Open Anyway**.
@@ -27,7 +27,8 @@ Game files are not included. Sake never downloads them.
 - **For This Mac** reads your chip, GPU cores and memory. Smaller GPUs, such as an M3 Pro, get ray tracing off,
   a Balanced render scale and 75% draw distance. Larger GPUs keep ray tracing. Every tier keeps Metal 3,
   frame generation off and full shader prewarm, the most stable combination.
-- A Liquid Glass FPS overlay over the game. **F9** cycles Off, Simple and Full.
+- A Liquid Glass FPS overlay over the game. **F9** cycles Details, Compact and Hide.
+- The game shows its own icon in the Dock, made from the logo in your game folder, instead of Wine's.
 
 **Sessions**
 
@@ -40,16 +41,20 @@ Game files are not included. Sake never downloads them.
 - **Apply** and **Undo** take one click, or turn on **Tune automatically after each session**.
 - Generated frames don't count toward the goal, so frame generation can't hide a slow GPU.
 
-**Graphics and performance**
+**Game Settings**
 
-![Graphics](docs/graphics.png)
+![Game Settings](docs/settings.png)
 
-- Output size, fullscreen, render scale from Native to Ultra Performance, MetalFX or FSR 4, frame cap, VSync,
-  frame generation, ray tracing, texture detail and memory, draw distance, crowd and traffic density,
-  depth of field and heat haze, and a fix for lights vanishing in screen tiles.
-- Metal 3 or 4, async compute, submit ahead, thread priority, pipeline workers, shader prewarm,
-  skipping geometry that is still compiling, Apple's Metal HUD, controller and audio options.
-- **Game Options** edits the game's own options file, the one F10 changes in game, grouped and searchable.
+- One page laid out like VODKA 0.8's in-game menu: **Graphics**, **Display**, **Controls** and **Advanced** tabs,
+  short groups, ‹ › steppers and a help panel that shows what the setting under the pointer does, when it
+  applies and its default.
+- The top line names what limited your last session and the next change to try.
+- Launch settings (upscaler, render scale, ray tracing, detail, output) and the game's own options file, the one
+  F10 edits in game, live side by side. Rows that need another option, such as HDR brightness, appear only
+  when that option is on.
+- The 81 untested engine overrides sit in closed groups on **Advanced**.
+- **Performance** keeps the technical switches: Metal 3 or 4, async compute, submit ahead, thread priority,
+  pipeline workers, shader prewarm, skipping geometry that is still compiling.
 
 **Mac app**
 - SwiftUI with SF Symbols. The window sizes itself to your display and every settings page fits one screen.
