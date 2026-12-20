@@ -27,6 +27,8 @@ struct WinMac {
     var logs: URL { root.appendingPathComponent("bench-logs") }
     var prefix: URL { root.appendingPathComponent("target/wineprefix-play") }
     var wineserver: URL { root.appendingPathComponent("target/wine-cx/bin/wineserver") }
+    /// The file whose creation opens WinMac's menu (`WINMAC_MENU_SIGNAL`).
+    var menuSignal: URL { root.appendingPathComponent("target/sake-menu-signal") }
     private var built: [URL] {
         ["target/wine-cx/bin/wine", "target/wine-cx/lib/external/D3DMetal.framework",
          "target/x86_64-pc-windows-gnullvm/release/winmac.exe", "target/metal/x86_64-windows/winmac_metal.dll"]
@@ -46,39 +48,159 @@ struct WinMac {
         saves.appendingPathComponent(title).appendingPathComponent("settings.ini")
     }
 
-    // MARK: Exit Game
+    // MARK: Sake's additions
 
-    private var exitGameFile: URL { root.appendingPathComponent("crates/winmac-hle/src/modules/exit_game.rs") }
-    private var modules: URL { root.appendingPathComponent("crates/winmac-hle/src/modules/mod.rs") }
-    private var run: URL { root.appendingPathComponent("apps/winmac/src/run.rs") }
-
-    var hasExitGame: Bool {
-        (try? String(contentsOf: run, encoding: .utf8))?.contains("modules::exit_game::install") == true
+    /// One anchored edit of a WinMac source file. `marker` is in the file once the edit is in.
+    private struct Edit {
+        let file: String
+        let marker: String
+        let anchor: String
+        let replacement: String
     }
 
-    /// Adds Sake's Exit Game module to the checkout: the pause menu's Exit Game ends the game instead of
-    /// loading the last save. Each edit checks its anchor first; a checkout that moved on is left alone.
-    func addExitGame(source: URL) throws {
-        guard !hasExitGame else { return }
-        var mods = try String(contentsOf: modules, encoding: .utf8)
-        var runText = try String(contentsOf: run, encoding: .utf8)
-        let modAnchor = "#[cfg(windows)]\npub mod dstorage;\n"
-        let runAnchor = "        unsafe { winmac_hle::modules::title_controls::install(image.base()) };\n    }\n"
-        guard mods.contains(modAnchor), runText.contains(runAnchor) else {
-            throw NSError(domain: "Sake", code: 1, userInfo: [NSLocalizedDescriptionKey: "this WinMac version moved the code Exit Game hooks into"])
-        }
-        if !mods.contains("pub mod exit_game;") {
-            mods = mods.replacingOccurrences(of: modAnchor, with: modAnchor + "#[cfg(windows)]\npub mod exit_game;\n")
-        }
-        runText = runText.replacingOccurrences(of: runAnchor, with: runAnchor + """
-                // The pause menu's Exit Game ends the title (supported build only). No title thread runs yet.
-                // SAFETY: `image` is the mapped title.
-                unsafe { winmac_hle::modules::exit_game::install(image.base()) };
+    /// - Exit Game: the pause menu's Exit Game ends the game instead of loading the last save (module copied in).
+    /// - `WINMAC_WINDOW_TITLE`: the window's name, the game's own instead of "WinMac v…".
+    /// - `WINMAC_FRAME_RATE_LINE=1`: a frame-rate line every second, for Sake's overlay (the summary is every 5 s).
+    /// - `WINMAC_LOADER`, `WINMAC_EXE`: Wine's loader under the game's name and a copy of winmac.exe with its icon,
+    ///   so the Dock shows the game instead of "wine".
+    /// - `WINMAC_MENU_SIGNAL`: ⌘, opens WinMac's menu through a file, without the Accessibility permission.
+    private static let edits: [Edit] = [
+        Edit(file: "crates/winmac-hle/src/modules/mod.rs", marker: "pub mod exit_game;",
+             anchor: "#[cfg(windows)]\npub mod dstorage;\n",
+             replacement: "#[cfg(windows)]\npub mod dstorage;\n#[cfg(windows)]\npub mod exit_game;\n"),
+        Edit(file: "apps/winmac/src/run.rs", marker: "modules::exit_game::install",
+             anchor: "        unsafe { winmac_hle::modules::title_controls::install(image.base()) };\n    }\n",
+             replacement: """
+                     unsafe { winmac_hle::modules::title_controls::install(image.base()) };
+                 }
+                 // The pause menu's Exit Game ends the title (supported build only). No title thread runs yet.
+                 // SAFETY: `image` is the mapped title.
+                 unsafe { winmac_hle::modules::exit_game::install(image.base()) };
 
-            """)
-        try? FileManager.default.removeItem(at: exitGameFile)
-        try FileManager.default.copyItem(at: source, to: exitGameFile)
-        try mods.write(to: modules, atomically: true, encoding: .utf8)
-        try runText.write(to: run, atomically: true, encoding: .utf8)
+             """),
+        Edit(file: "crates/winmac-gpu/src/lib.rs", marker: "WINMAC_WINDOW_TITLE",
+             anchor: "    TITLE.get_or_init(|| title_with(std::env::var(\"WINMAC_REVISION\").ok().as_deref()))\n}\n",
+             replacement: """
+                 // `WINMAC_WINDOW_TITLE`: a launcher's name for the window (the title's own display name).
+                 TITLE.get_or_init(|| {
+                     named(std::env::var("WINMAC_WINDOW_TITLE").ok().as_deref())
+                         .unwrap_or_else(|| title_with(std::env::var("WINMAC_REVISION").ok().as_deref()))
+                 })
+             }
+
+             fn named(name: Option<&str>) -> Option<String> {
+                 let name = name?.trim();
+                 (!name.is_empty() && name.chars().count() <= 80 && !name.chars().any(char::is_control))
+                     .then(|| name.to_owned())
+             }
+
+             """),
+        Edit(file: "crates/winmac-gpu/src/metal/mod.rs", marker: "fn frame_rate_line",
+             anchor: "const REPORT: Duration = Duration::from_secs(5);\n",
+             replacement: """
+             const REPORT: Duration = Duration::from_secs(5);
+
+             #[cfg(windows)]
+             /// `WINMAC_FRAME_RATE_LINE=1`: the title's frames in each second and its longest frame, for a launcher's
+             /// overlay (the frame summary comes every five seconds).
+             fn frame_rate_line(now: Instant) {
+                 static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                 if !*ON.get_or_init(|| std::env::var("WINMAC_FRAME_RATE_LINE").as_deref() == Ok("1")) {
+                     return;
+                 }
+                 static SECOND: std::sync::Mutex<Option<(Instant, Instant, u32, u64)>> = std::sync::Mutex::new(None);
+                 let mut second = SECOND.lock().unwrap_or_else(|e| e.into_inner());
+                 let (since, last, frames, worst) = second.get_or_insert((now, now, 0, 0));
+                 *worst = (*worst).max((now - *last).as_nanos() as u64);
+                 *last = now;
+                 *frames += 1;
+                 let elapsed = now - *since;
+                 if elapsed >= Duration::from_secs(1) {
+                     tracing::info!(
+                         fps = format_args!("{:.1}", f64::from(*frames) / elapsed.as_secs_f64()),
+                         worst_ms = format_args!("{:.0}", *worst as f64 / 1e6),
+                         "frame rate line"
+                     );
+                     *second = Some((now, now, 0, 0));
+                 }
+             }
+
+             """),
+        Edit(file: "tools/macos/winmac.sh", marker: "WINMAC_EXE",
+             anchor: "set --  \"$WINE\" \"$target_dir/$TARGET/release/winmac.exe\" \"$@\"\n",
+             replacement: """
+             # `WINMAC_LOADER`: Wine's loader under a launcher's name, which the Dock shows for the game. `WINMAC_EXE`: a
+             # copy of winmac.exe beside it carrying the game's icon (the build puts winmac.exe itself back as built).
+             set --  "${WINMAC_LOADER:-$WINE}" "${WINMAC_EXE:-$target_dir/$TARGET/release/winmac.exe}" "$@"
+
+             """),
+        Edit(file: "crates/winmac-hle/src/modules/gameinput.rs", marker: "fn menu_signal",
+             anchor: "/// The host actions held before filtering, including the View + Menu chord.\n",
+             replacement: """
+             /// `WINMAC_MENU_SIGNAL=<file>`: a launcher opens or closes the menu by creating the file (a key it could only
+             /// send with macOS's Accessibility permission). Looked for every 100 ms and removed when seen.
+             fn menu_signal() -> bool {
+                 use std::time::{Duration, Instant};
+                 static PATH: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+                 let Some(path) = PATH.get_or_init(|| std::env::var_os("WINMAC_MENU_SIGNAL").map(Into::into)) else {
+                     return false;
+                 };
+                 static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+                 let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+                 if last.is_some_and(|t| t.elapsed() < Duration::from_millis(100)) {
+                     return false;
+                 }
+                 *last = Some(Instant::now());
+                 std::fs::remove_file(path).is_ok()
+             }
+
+             /// The host actions held before filtering, including the View + Menu chord.
+
+             """),
+        Edit(file: "crates/winmac-hle/src/modules/gameinput.rs", marker: "if menu_signal()",
+             anchor: "        .fold(0, |all, (_, action)| all | action);\n    for pad in pads.iter().flatten() {\n",
+             replacement: """
+                     .fold(0, |all, (_, action)| all | action);
+                 if menu_signal() {
+                     held |= menu::TOGGLE;
+                 }
+                 for pad in pads.iter().flatten() {
+
+             """),
+        Edit(file: "crates/winmac-gpu/src/metal/mod.rs", marker: "        frame_rate_line(now);\n",
+             anchor: "        p.frames += 1;\n        p.cpu_ns += args.cpu_ns;\n",
+             replacement: "        p.frames += 1;\n        frame_rate_line(now);\n        p.cpu_ns += args.cpu_ns;\n"),
+    ]
+
+    private var exitGameFile: URL { root.appendingPathComponent("crates/winmac-hle/src/modules/exit_game.rs") }
+
+    /// Whether every one of Sake's additions is in the checkout.
+    var patched: Bool {
+        FileManager.default.fileExists(atPath: exitGameFile.path) && Self.edits.allSatisfy { edit in
+            (try? String(contentsOf: root.appendingPathComponent(edit.file), encoding: .utf8))?.contains(edit.marker) == true
+        }
+    }
+
+    /// Puts Sake's additions into the checkout. Every anchor is checked before anything is written; a checkout that
+    /// moved on is left as it was.
+    func addSakePatches(exitGame source: URL) throws {
+        var texts: [String: String] = [:]
+        for edit in Self.edits {
+            let text = try texts[edit.file] ?? String(contentsOf: root.appendingPathComponent(edit.file), encoding: .utf8)
+            if text.contains(edit.marker) { continue }
+            guard text.contains(edit.anchor) else {
+                throw NSError(domain: "Sake", code: 1, userInfo: [NSLocalizedDescriptionKey:
+                    "this WinMac version moved the code Sake adds to (\(edit.file))"])
+            }
+            texts[edit.file] = text.replacingOccurrences(of: edit.anchor, with: edit.replacement)
+        }
+        // Untouched files keep their dates, so WinMac's build doesn't start again for nothing.
+        if (try? Data(contentsOf: exitGameFile)) != (try? Data(contentsOf: source)) {
+            try? FileManager.default.removeItem(at: exitGameFile)
+            try FileManager.default.copyItem(at: source, to: exitGameFile)
+        }
+        for (file, text) in texts {
+            try text.write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8)
+        }
     }
 }

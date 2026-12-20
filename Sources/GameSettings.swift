@@ -237,7 +237,6 @@ struct GameSettingsView: View {
             .labelsHidden()
             .controlSize(.large)
             .frame(maxWidth: 520)
-            headline
             HStack(alignment: .top, spacing: 18) {
                 Form {
                     if query.isEmpty {
@@ -265,42 +264,6 @@ struct GameSettingsView: View {
         .searchable(text: $query, placement: .toolbar, prompt: "Search settings")
         .onAppear { store.load() }
         .onChange(of: tab) { focus = nil }
-    }
-
-    // MARK: Header
-
-    private var headline: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            if let report = sessions.latest {
-                let bottleneck = report.bottleneck(goal: model.frameCap)
-                Label(bottleneck.title, systemImage: bottleneck.symbol)
-                    .font(.title2.weight(.bold))
-                    .foregroundStyle(bottleneck == .onTarget ? Color.green : bottleneck == .notEnoughData ? Color.primary : Color.orange)
-                Text(advice(report, bottleneck))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            } else {
-                Label("No session yet", systemImage: "chart.xyaxis.line")
-                    .font(.title2.weight(.bold))
-                Text("Play once and Sake shows what limits your FPS here.")
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func advice(_ report: SessionReport, _ bottleneck: Bottleneck) -> String {
-        let plan = model.plan(for: report)
-        let steps = plan.steps.map { $0.title.prefix(1).lowercased() + $0.title.dropFirst() }
-        let busy = report.frameMs > 0 && bottleneck == .gpu
-            ? String(format: "GPU busy %.0f of %.0f ms a frame. ", report.gpuBusyMs, report.frameMs) : ""
-        guard let first = steps.first else {
-            if let note = plan.note { return busy + note }
-            return busy.isEmpty ? bottleneck.detail : busy
-        }
-        return busy + "Next: " + first + (steps.count > 1 ? ", then " + steps.dropFirst().joined(separator: ", then ") : "")
-            + ", about \(Int(plan.expected.rounded())) FPS."
     }
 
     // MARK: Right column

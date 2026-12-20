@@ -9,7 +9,7 @@ the frame rate you want.
 
 ## Install
 
-1. Download `Sake-0.9.0.dmg` from [Releases](https://github.com/silent9669/sake/releases/latest) and drag
+1. Download `Sake-0.9.1.dmg` from [Releases](https://github.com/silent9669/sake/releases/latest) and drag
    **Sake** to **Applications**. A zip is attached too.
 2. First launch only: open Sake, click **Done** when macOS says it cannot verify the app, then go to
    **System Settings → Privacy & Security → Open Anyway**.
@@ -37,7 +37,13 @@ Game files are not included. Sake never downloads them.
   when the game closes.
 - **DualSense**: read natively, so the button prompts follow the last device used, with grip vibration and
   trigger feel. Other controllers get vibration too.
-- Presets use WinMac's measured defaults: Metal 4 and 2× MetalFX frame generation.
+- **⌘, opens WinMac's settings menu with no permission:** Sake asks WinMac through a file instead of pressing F10,
+  so there is nothing to allow under Accessibility.
+- **The game's name and icon:** the window is titled with the game's own name, and the Dock shows its short name
+  and logo instead of "wine".
+- **Live Liquid Glass overlay:** FPS shown and rendered, frame time, 1% low, GPU time and stutters, every second.
+- Presets use WinMac's measured defaults: Metal 4 and 2× MetalFX frame generation. The frame-rate goal counts
+  the frames you see, so a doubled 37 FPS meets a 30 FPS goal.
 - Sessions, tuning and Game Settings (WinMac's `settings.ini`, the same file its F10 menu writes) work as with VODKA.
 
 **Play**

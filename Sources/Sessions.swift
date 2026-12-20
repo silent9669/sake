@@ -93,12 +93,15 @@ struct SessionReport: Codable, Identifiable, Hashable {
 
     /// Frames the game rendered: generated frames do not count toward the goal.
     var realFPS: Double { frameGeneration ? renderFPS : fps }
+    /// Played on WinMac (its play logs are named so); sessions only compare within one engine.
+    var winmac: Bool { id.hasPrefix("play-winmac-") }
     var frameMs: Double { realFPS > 0 ? 1000 / realFPS : 0 }
 
     func bottleneck(goal: Int) -> Bottleneck {
         if gpuHang { return .gpuHang }
         if gameplaySeconds < 45 || realFPS <= 0 { return .notEnoughData }
-        if realFPS >= Double(goal) * 0.95 { return .onTarget }
+        // The goal is what the player sees: with frame generation, the doubled rate.
+        if fps >= Double(goal) * 0.95 { return .onTarget }
         if shaderStalls >= 15, settings?.prewarm == false { return .shaders }
         if submitWaitMs / frameMs >= 0.3 && gpuBusyMs / frameMs < 0.3 { return .submission }
         return .gpu

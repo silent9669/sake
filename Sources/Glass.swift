@@ -180,8 +180,6 @@ struct HomeView: View {
                                          openSessions: openSessions)
                         }
                     }
-                    presets
-                    thisMac
                 }
                 .padding(28)
                 .frame(maxWidth: 1120)
@@ -211,9 +209,9 @@ struct HomeView: View {
                     .font(.system(size: 32 * scale, weight: .bold))
                     .contentTransition(.opacity)
                 HStack(spacing: 8) {
+                    Chip(text: model.engine.label, symbol: "cpu")
                     Chip(text: model.output.label, symbol: "display")
-                    Chip(text: model.renderResolution, symbol: "square.resize")
-                    Chip(text: "\(model.frameCap) FPS", symbol: "speedometer")
+                    if model.frameGeneration != .off { Chip(text: "2× frames", symbol: "square.stack.3d.forward.dottedline") }
                     if model.rayTracing { Chip(text: "Ray tracing", symbol: "light.beacon.max") }
                 }
             }
@@ -297,7 +295,16 @@ struct HomeView: View {
 
     private var goalPanel: some View {
         VStack(alignment: .leading, spacing: 16) {
-            PanelHeader("Frame-Rate Goal", symbol: "target")
+            HStack {
+                PanelHeader("Settings", symbol: "slider.horizontal.3")
+                Spacer()
+                Picker("Preset", selection: $model.preset) {
+                    ForEach(Preset.allCases) { Label($0.rawValue, systemImage: $0.symbol).tag($0) }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .disabled(model.isRunning)
+            }
             Picker("Goal", selection: option(\.frameCap)) {
                 ForEach([20, 30, 40, 60], id: \.self) { Text("\($0) FPS").tag($0) }
             }
@@ -322,69 +329,16 @@ struct HomeView: View {
             row("Ray tracing", "light.beacon.max") {
                 Toggle("Ray tracing", isOn: option(\.rayTracing)).labelsHidden().toggleStyle(.switch)
             }
+            row("Frame generation", "square.stack.3d.forward.dottedline") {
+                Toggle("Frame generation", isOn: Binding(get: { model.frameGeneration != .off },
+                                                         set: { model.setOption(\.frameGeneration, $0 ? .x2 : .off) }))
+                    .labelsHidden().toggleStyle(.switch)
+            }
             row("FPS overlay", "gauge.with.needle") {
                 Toggle("FPS overlay", isOn: option(\.perfOverlay)).labelsHidden().toggleStyle(.switch)
             }
         }
         .glassPanel()
-    }
-
-    private var thisMac: some View {
-        let mac = MachineInfo.current
-        return HStack(spacing: 14) {
-            Image(systemName: "laptopcomputer")
-                .font(.system(size: 26, weight: .medium))
-                .symbolRenderingMode(.hierarchical)
-            VStack(alignment: .leading, spacing: 8) {
-                Text(mac.chip).font(.headline)
-                HStack(spacing: 8) {
-                    Chip(text: mac.gpuLabel, symbol: "cpu")
-                    Chip(text: "\(mac.memoryGB) GB", symbol: "memorychip")
-                    if let display = mac.display { Chip(text: display, symbol: "display") }
-                }
-            }
-            Spacer()
-            if model.preset == .recommended {
-                Label("Using settings for this Mac", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-            } else {
-                Button { withAnimation(.smooth) { model.preset = .recommended } } label: {
-                    Label("Use Settings for This Mac", systemImage: "wand.and.sparkles")
-                }
-                .buttonStyle(.glassProminent)
-                .help(Preset.recommended.summary)
-                .disabled(model.isRunning)
-            }
-        }
-        .glassPanel(cornerRadius: 24)
-    }
-
-    private var presets: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Preset")
-                .font(.headline)
-                .padding(.leading, 6)
-            HStack(spacing: 12) {
-                ForEach(Preset.allCases) { p in
-                    let selected = model.preset == p
-                    Button { model.preset = p } label: {
-                        VStack(spacing: 8) {
-                            Image(systemName: p.symbol)
-                                .font(.system(size: 22, weight: .semibold))
-                                .symbolRenderingMode(.hierarchical)
-                            Text(p.rawValue).font(.headline)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 84)
-                        .contentShape(.rect(cornerRadius: 22))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(selected ? Color.white : Color.primary)
-                    .glassEffect(selected ? .regular.tint(.accentColor).interactive() : .regular.interactive(),
-                                 in: .rect(cornerRadius: 22))
-                    .help(p.summary)
-                }
-            }
-        }
     }
 }
 
@@ -454,16 +408,18 @@ struct SessionPanel: View {
                 let goal = model.frameCap
                 let bottleneck = report.bottleneck(goal: goal)
                 HStack(spacing: 18) {
-                    FPSRing(value: report.realFPS, goal: goal)
+                    FPSRing(value: report.fps, goal: goal)
                         .frame(width: 104, height: 104)
                     VStack(alignment: .leading, spacing: 5) {
                         Label(bottleneck.title, systemImage: bottleneck.symbol)
                             .font(.title3.weight(.semibold))
                             .foregroundStyle(bottleneck == .onTarget ? Color.green : bottleneck == .notEnoughData ? Color.secondary : Color.orange)
-                        Text(bottleneck.detail)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(report.date.formatted(.relative(presentation: .named)))
+                            .help(bottleneck.detail)
+                        if report.frameGeneration {
+                            Text("\(Int(report.realFPS.rounded())) rendered, doubled by frame generation")
+                                .foregroundStyle(.secondary)
+                        }
+                        Text("\(report.winmac ? "WinMac" : "VODKA"), \(report.date.formatted(.relative(presentation: .named)))")
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                     }
@@ -663,9 +619,8 @@ struct SessionDetail: View {
                 Label(bottleneck.title, systemImage: bottleneck.symbol)
                     .font(.headline)
                     .foregroundStyle(bottleneck == .onTarget ? Color.green : bottleneck == .notEnoughData ? Color.secondary : Color.orange)
+                    .help(bottleneck.detail)
             }
-            Text(bottleneck.detail).foregroundStyle(.secondary)
-
             if !report.samples.isEmpty {
                 Chart {
                     ForEach(report.samples, id: \.self) { s in
@@ -693,17 +648,24 @@ struct SessionDetail: View {
                 MetricTile(title: "Stutters", value: "\(report.stutters)", symbol: "waveform.path.ecg")
                 MetricTile(title: "Worst hitch", value: String(format: "%.0f ms", report.worstHitchMs), symbol: "exclamationmark.triangle")
                 MetricTile(title: "GPU busy", value: report.frameMs > 0 ? String(format: "%.0f of %.0f ms", report.gpuBusyMs, report.frameMs) : "—", symbol: "cpu")
-                MetricTile(title: "Submit wait", value: String(format: "%.1f ms", report.submitWaitMs), symbol: "arrow.triangle.branch")
-                MetricTile(title: "Draws a frame", value: String(format: "%.0f", report.draws), symbol: "square.stack.3d.up")
-                MetricTile(title: "Memory free", value: report.minHeadroomMB.map { String(format: "%.0f GB", $0 / 1024) } ?? "—", symbol: "memorychip")
+                if !report.winmac {
+                    MetricTile(title: "Submit wait", value: String(format: "%.1f ms", report.submitWaitMs), symbol: "arrow.triangle.branch")
+                }
+                if report.draws > 0 {
+                    MetricTile(title: "Draws a frame", value: String(format: "%.0f", report.draws), symbol: "square.stack.3d.up")
+                }
+                if let free = report.minHeadroomMB {
+                    MetricTile(title: "Memory free", value: String(format: "%.0f GB", free / 1024), symbol: "memorychip")
+                }
             }
 
             HStack(spacing: 8) {
+                Chip(text: report.winmac ? "WinMac" : "VODKA", symbol: "cpu")
                 if let s = report.settings {
                     Chip(text: OutputSize(rawValue: s.output)?.label ?? s.output, symbol: "display")
                     Chip(text: RenderScale(rawValue: s.renderScale)?.label ?? "Auto", symbol: "square.resize")
                     Chip(text: s.rayTracing ? "Ray tracing" : "No ray tracing", symbol: "light.beacon.max")
-                    Chip(text: s.graphicsAPI, symbol: "cpu")
+                    Chip(text: s.graphicsAPI.replacingOccurrences(of: " (Experimental)", with: ""), symbol: "cpu")
                 } else {
                     Chip(text: report.metal4 == true ? "Metal 4" : "Metal 3", symbol: "cpu")
                     Text("Older session: launch settings not recorded.").font(.caption).foregroundStyle(.secondary)

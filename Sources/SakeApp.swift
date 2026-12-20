@@ -488,6 +488,11 @@ final class FPSStats: ObservableObject {
     @Published var history: [Double] = []
     @Published var gpuHang = false
     @Published var mode: HUDMode = .off
+    /// WinMac: its summaries give the GPU's time per frame and its hitch lines the stutters.
+    @Published var winmac = false
+    @Published var gpuMs: Double = 0
+    @Published var stutters = 0
+    var frameGeneration = false
 
     var frameMs: Double { presentFPS > 0 ? 1000 / presentFPS : 0 }
     var low1Percent: Double { p99Ms > 0 ? 1000 / p99Ms : 0 }
@@ -506,6 +511,10 @@ final class FPSStats: ObservableObject {
         history = []
         gpuHang = false
         mode = .off
+        winmac = false
+        gpuMs = 0
+        stutters = 0
+        frameGeneration = false
     }
 }
 
@@ -692,16 +701,8 @@ final class GameOptionsStore: ObservableObject {
 
 // Patches the runtime translator's SETTINGS in-process so launcher controls reach the game.
 enum RuntimeLauncher {
-    static let script = """
-import importlib.util, json, os, sys
-path = sys.argv[1]
-spec = importlib.util.spec_from_file_location("sake_translator", path)
-mod = importlib.util.module_from_spec(spec)
-sys.path.insert(0, os.path.dirname(path))
-spec.loader.exec_module(mod)
-mod.SETTINGS.update(json.loads(os.environ.get("SAKE_RUNTIME_SETTINGS", "{}")))
-mod.setup.SERIES_S_SCALES.update(json.loads(os.environ.get("SAKE_RENDER_SCALES", "{}")))
-
+    /// Adds an icon group to a PE file that has no resources (Wine's Dock icon is the running executable's first).
+    static let iconFunction = """
 def sake_icon(exe, ico):
     # Wine's Dock icon is the first icon group of the running executable. Add one, as a new
     # .rsrc section, to the private copy the translator has just verified and put in place.
@@ -756,7 +757,19 @@ def sake_icon(exe, ico):
     struct.pack_into("<I", b, opt + 56, (va + len(rsrc) + salign - 1) // salign * salign)
     struct.pack_into("<II", b, opt + 112 + 16, va, len(rsrc))
     open(exe, "wb").write(b)
+"""
 
+    static let script = """
+import importlib.util, json, os, sys
+path = sys.argv[1]
+spec = importlib.util.spec_from_file_location("sake_translator", path)
+mod = importlib.util.module_from_spec(spec)
+sys.path.insert(0, os.path.dirname(path))
+spec.loader.exec_module(mod)
+mod.SETTINGS.update(json.loads(os.environ.get("SAKE_RUNTIME_SETTINGS", "{}")))
+mod.setup.SERIES_S_SCALES.update(json.loads(os.environ.get("SAKE_RENDER_SCALES", "{}")))
+
+\(iconFunction)
 if os.environ.get("SAKE_GAME_ICON"):
     import pathlib
     _replace = pathlib.Path.replace
@@ -965,6 +978,12 @@ final class LauncherModel: ObservableObject {
 
     /// The runtime opens its menu on F10, which a MacBook's top row only sends with fn: send it to the game.
     private func openGameMenu() {
+        // WinMac watches a file for it: no key to send, so no Accessibility permission.
+        if engine == .winmac {
+            FileManager.default.createFile(atPath: winmac.menuSignal.path, contents: nil)
+            appendLog("⌘,: opening the game's settings menu.")
+            return
+        }
         guard AXIsProcessTrusted() || CGPreflightPostEventAccess() else {
             allowGameKeys()
             appendLog("Allow Sake in System Settings > Privacy & Security > Accessibility, then press ⌘, again.")
@@ -1246,7 +1265,8 @@ final class LauncherModel: ObservableObject {
             plan.note = "Settings changed since. Play to measure them."
             return plan
         }
-        if let tune = lastTune, let before = sessions.reports.first(where: { $0.date < tune.date && $0.gameplaySeconds >= 45 }),
+        if let tune = lastTune, let before = sessions.reports.first(where: {
+            $0.date < tune.date && $0.gameplaySeconds >= 45 && $0.winmac == report.winmac }),
            before.realFPS > 0 {
             let change = Int(((report.realFPS / before.realFPS - 1) * 100).rounded())
             if change < 3 {
@@ -1262,7 +1282,7 @@ final class LauncherModel: ObservableObject {
             plan.steps = Array(pending.prefix(1))
             return plan
         }
-        let model = TuneModel(from: sessions.reports)
+        let model = TuneModel(from: sessions.reports.filter { $0.winmac == report.winmac })
         let gpu = bottleneck == .gpu
         let goal = Double(frameCap) * 0.97
         let best = pending.reduce((report.realFPS, now)) { acc, step in
@@ -1509,13 +1529,21 @@ final class LauncherModel: ObservableObject {
                 if let v = metricValue(line, "dxr_builds_recorded=") { fps.dxrBuilds = v }
                 fps.history.append(present)
                 if fps.history.count > 48 { fps.history.removeFirst(fps.history.count - 48) }
-            } else if line.contains("metal frame summary") {
+            } else if line.contains("frame rate line") {
                 guard let rate = metricValue(line, " fps=") else { continue }
                 fps.renderFPS = rate
-                fps.presentFPS = rate
-                if let v = metricValue(line, "gpu_ms=") { fps.frameWaitMs = v }
+                fps.presentFPS = fps.frameGeneration ? rate * 2 : rate
+                fps.generatedFPS = fps.frameGeneration ? rate : 0
+                if let v = metricValue(line, "worst_ms=") { fps.longestMs = v }
                 fps.history.append(rate)
                 if fps.history.count > 48 { fps.history.removeFirst(fps.history.count - 48) }
+                if let low = fps.history.suffix(30).min(), low > 0 { fps.p99Ms = 1000 / low }
+            } else if line.contains("metal frame summary") {
+                if let v = metricValue(line, "gpu_ms="), v > 0 { fps.gpuMs = v }
+            } else if line.contains("metal hitch:") {
+                fps.stutters += 1
+            } else if line.contains("Frame Generation active") {
+                fps.frameGeneration = true
             } else if line.contains("times between presents") {
                 if let p99 = metricValue(line, "99th") { fps.p99Ms = p99 }
                 if let longest = metricValue(line, "longest") { fps.longestMs = longest }
@@ -2177,7 +2205,11 @@ final class LauncherModel: ObservableObject {
         if graphicsAPI == .metal3 { env["WINMAC_METAL4_CMD"] = "0" }
         if sceneryFix { env["WINMAC_WAIT_FOR_CULL"] = "1" }
         env["WINMAC_FRAME_RATE"] = String(frameCap)
-        env["WINMAC_METAL_FPS_OVERLAY"] = perfOverlay ? "1" : "0"
+        // Sake's overlay replaces WinMac's counter (same corner), fed by a line a second.
+        env["WINMAC_METAL_FPS_OVERLAY"] = "0"
+        env["WINMAC_FRAME_RATE_LINE"] = "1"
+        try? FileManager.default.removeItem(at: winmac.menuSignal)
+        env["WINMAC_MENU_SIGNAL"] = "Z:" + winmac.menuSignal.path.replacingOccurrences(of: "/", with: "\\")
         if reducedPostFX { env["WINMAC_DEPTH_OF_FIELD"] = "0"; env["WINMAC_HEAT_HAZE"] = "0" }
         if drawScale != .standard { env["WINMAC_DRAW_SCALE"] = drawScale.rawValue }
         if crowdDensity != .standard { env["WINMAC_CROWD_DENSITY"] = crowdDensity.rawValue }
@@ -2202,21 +2234,54 @@ final class LauncherModel: ObservableObject {
             return
         }
         saveSettings()
-        if !winmac.hasExitGame, let patch = Bundle.main.url(forResource: "exit_game", withExtension: "rs") {
+        if !winmac.patched, let patch = Bundle.main.url(forResource: "exit_game", withExtension: "rs") {
             do {
-                try winmac.addExitGame(source: patch)
-                appendLog("Adding Exit Game to the pause menu, then building WinMac (a few minutes)...")
-                run(executable: winmac.root.appendingPathComponent("tools/macos/winmac.sh"), arguments: ["--version"],
-                    environment: winmacEnvironment, label: "Build WinMac", directory: winmac.root) { [weak self] status in
-                    guard let self else { return }
-                    if status == 0 { self.startWinMac(exe) } else { self.appendLog("WinMac build failed with exit \(status).") }
-                }
-                return
+                try winmac.addSakePatches(exitGame: patch)
+                appendLog("Adding Exit Game, the game's name and icon and the live frame rate to WinMac, then building it (a few minutes)...")
             } catch {
-                appendLog("Exit Game not added: \(error.localizedDescription). Quit with the window's close button.")
+                appendLog("Sake's WinMac additions not added: \(error.localizedDescription).")
             }
         }
-        startWinMac(exe)
+        // WinMac's launcher builds winmac.exe when its sources changed; build first, so the icon added after stays.
+        run(executable: winmac.root.appendingPathComponent("tools/macos/winmac.sh"), arguments: ["--version"],
+            environment: winmacEnvironment, label: "Build WinMac", directory: winmac.root) { [weak self] status in
+            guard let self else { return }
+            if status == 0 { self.startWinMac(exe) } else { self.appendLog("WinMac build failed with exit \(status).") }
+        }
+    }
+
+    /// The Dock names a process after its executable and draws the running .exe's first icon. Sake gives WinMac a
+    /// copy of Wine's loader named after the game and adds the game's icon to winmac.exe (which has none).
+    private func winmacIdentity(_ exe: URL, into env: inout [String: String]) {
+        guard let name = GameIcon.displayName(for: exe) else { return }
+        env["WINMAC_WINDOW_TITLE"] = name
+        let words = name.split(separator: " ")
+        let numeral = { (w: Substring) in w.allSatisfy { "IVXLCDM0123456789".contains($0) } }
+        let short = words.count >= 3
+            ? words.filter { !numeral($0) }.compactMap(\.first).map(String.init).joined() + " " + words.filter(numeral).joined(separator: " ")
+            : name
+        let dir = winmac.root.appendingPathComponent("target/wine-cx/lib/wine/x86_64-unix")
+        let wine = dir.appendingPathComponent("wine")
+        let loader = dir.appendingPathComponent(short.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "/", with: " "))
+        let fm = FileManager.default
+        func modified(_ url: URL) -> Date? { (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }
+        if modified(loader) != modified(wine) {
+            try? fm.removeItem(at: loader)
+            guard (try? fm.copyItem(at: wine, to: loader)) != nil else { return }
+        }
+        env["WINMAC_LOADER"] = loader.path
+        env["WINELOADER"] = loader.path
+        let built = winmac.root.appendingPathComponent("target/x86_64-pc-windows-gnullvm/release/winmac.exe")
+        let copy = built.deletingLastPathComponent().appendingPathComponent(loader.lastPathComponent + ".exe")
+        if let icon = GameIcon.prepare(for: exe) {
+            if modified(copy).map({ $0 < (modified(built) ?? .distantFuture) }) ?? true {
+                try? fm.removeItem(at: copy)
+                guard (try? fm.copyItem(at: built, to: copy)) != nil else { return }
+                _ = capture(executable: "/usr/bin/python3",
+                            arguments: ["-B", "-c", RuntimeLauncher.iconFunction + "\nimport sys\nsake_icon(sys.argv[1], sys.argv[2])", copy.path, icon.path])
+            }
+            env["WINMAC_EXE"] = copy.path
+        }
     }
 
     /// What WinMac's Metal pipelines were last built for: a new version, lighting or output size needs them again.
@@ -2225,6 +2290,7 @@ final class LauncherModel: ObservableObject {
     private func startWinMac(_ exe: URL) {
         try? FileManager.default.createDirectory(at: winmac.logs, withIntermediateDirectories: true)
         var env = winmacEnvironment
+        winmacIdentity(exe, into: &env)
         // WinMac's own start prepares shaders but leaves most graphics pipelines to be compiled the first time the
         // game draws with them, a stutter each. Building all of them once before play (about 5 minutes) took a
         // drive from 40-80 stutters over 100 ms in 4 minutes to 12.
@@ -2236,7 +2302,8 @@ final class LauncherModel: ObservableObject {
         }
         let log = winmac.logs.appendingPathComponent("play-winmac-\(Int(Date().timeIntervalSince1970)).log")
         fps.reset()
-        fps.mode = .off
+        fps.winmac = true
+        fps.mode = perfOverlay ? .full : .off
         metricsBuffer = ""
         appendLog("Launching \(exe.lastPathComponent) on WinMac \(winmac.version ?? "") with \(preset.rawValue) preset.")
         startGameSession()
@@ -2273,7 +2340,7 @@ final class LauncherModel: ObservableObject {
             guard let self else { return }
             guard status == 0 else { return self.appendLog("WinMac download failed with exit \(status).") }
             if let patch = Bundle.main.url(forResource: "exit_game", withExtension: "rs") {
-                do { try self.winmac.addExitGame(source: patch) } catch { self.appendLog("Exit Game not added: \(error.localizedDescription)") }
+                do { try self.winmac.addSakePatches(exitGame: patch) } catch { self.appendLog("Sake's WinMac additions not added: \(error.localizedDescription)") }
             }
             self.run(executable: URL(fileURLWithPath: "/bin/zsh"), arguments: [self.winmac.setup.path],
                      environment: self.winmacEnvironment, label: "WinMac setup", directory: self.winmac.root) { [weak self] status in
@@ -2296,7 +2363,7 @@ final class LauncherModel: ObservableObject {
     /// for the HUD, and keep Sake out of App Nap so it stays responsive while the game has focus.
     private func startGameSession() {
         refreshStatusSilently()
-        if !keysAllowed { appendLog("⌘, needs Sake allowed under Accessibility: Setup > Allow.") }
+        if !keysAllowed && engine == .vodka { appendLog("⌘, needs Sake allowed under Accessibility: Setup > Allow.") }
         tailStart = Date()
         sessionSettings = settingsSnapshot
         gameActivity = ProcessInfo.processInfo.beginActivity(
@@ -2593,7 +2660,15 @@ struct FPSHUDView: View {
                 metric("Frame", stats.frameMs > 0 ? String(format: "%.1f ms", stats.frameMs) : "—")
                 metric("1% low", stats.low1Percent > 0 ? String(format: "%.0f", stats.low1Percent) : "—")
             }
-            if !simple {
+            if !simple && stats.winmac {
+                FPSGraph(values: stats.history)
+                    .frame(height: 24)
+                HStack(spacing: 18) {
+                    metric("GPU", stats.gpuMs > 0 ? String(format: "%.1f ms", stats.gpuMs) : "—")
+                    metric("Longest", stats.longestMs > 0 ? String(format: "%.0f ms", stats.longestMs) : "—")
+                    metric("Stutters", "\(stats.stutters)")
+                }
+            } else if !simple {
                 FPSGraph(values: stats.history)
                     .frame(height: 24)
                 HStack(spacing: 18) {
@@ -2868,9 +2943,9 @@ struct ContentView: View {
         if model.engine == .winmac {
             let w = model.winmac
             return [
-                ReadinessCheck(ok: w.installed, title: "WinMac", detail: w.installed ? "\(w.version ?? "?") at \(w.root.path)" : "Install below"),
+                ReadinessCheck(ok: w.installed, title: "WinMac", detail: w.installed ? (w.version ?? "Installed") : "Install below"),
                 ReadinessCheck(ok: w.ready, title: "Wine, D3DMetal and Metal bridge", detail: w.ready ? "Built" : "Needs Apple's Game Porting Toolkit .dmg in Downloads, then Install"),
-                ReadinessCheck(ok: w.hasExitGame, title: "Exit Game in the pause menu", detail: w.hasExitGame ? "Added" : "Added on next Play"),
+                ReadinessCheck(ok: w.patched, title: "Sake's WinMac additions", detail: w.patched ? "Exit Game, window name, live frame rate" : "Added on next Play"),
                 ReadinessCheck(ok: model.gameReady, title: "Game files",
                                detail: model.gameExecutable == nil ? "Not found"
                                    : model.missingFiles.isEmpty ? "Complete" : "Missing \(model.missingFiles.joined(separator: ", "))"),
@@ -2894,7 +2969,7 @@ struct ContentView: View {
     }
 
     private var playIssues: [ReadinessCheck] {
-        checks.filter { !$0.ok && !["D3D12 and DXR probe", "Saved game config", "Exit Game in the pause menu"].contains($0.title) }
+        checks.filter { !$0.ok && !["D3D12 and DXR probe", "Saved game config", "Sake's WinMac additions"].contains($0.title) }
     }
 
     private var keysCheck: ReadinessCheck {
@@ -3027,17 +3102,32 @@ struct ContentView: View {
                     }
                     .disabled(model.isBusy || model.isRunning)
                 }
-                HStack {
-                    StatusRow(check: keysCheck)
-                    if !model.keysAllowed {
-                        Button("Allow…") { model.allowGameKeys() }
+                if model.engine == .vodka {
+                    HStack {
+                        StatusRow(check: keysCheck)
+                        if !model.keysAllowed {
+                            Button("Allow…") { model.allowGameKeys() }
+                        }
                     }
-                }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    model.refreshStatusSilently()
+                    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                        model.refreshStatusSilently()
+                    }
                 }
             }
         } right: {
+            if model.engine == .vodka { vodkaDependencies }
+            if model.isBusy {
+                Section {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text(model.taskLabel).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var vodkaDependencies: some View {
             Section {
                 ForEach(model.dependencies) { dep in
                     StatusRow(check: ReadinessCheck(ok: dep.ok, title: dep.name, detail: dep.detail))
@@ -3070,16 +3160,7 @@ struct ContentView: View {
                     .labelStyle(.iconOnly)
                     .help("Refresh status")
                 }
-                if model.isBusy {
-                    HStack {
-                        ProgressView().controlSize(.small)
-                        Text(model.taskLabel).foregroundStyle(.secondary)
-                    }
-                }
-            } footer: {
-                Text("Progress appears in Log.").foregroundStyle(.secondary)
             }
-        }
     }
 }
 
