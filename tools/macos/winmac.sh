@@ -454,7 +454,9 @@ if [ "${1:-}" = run ] && [ "${2:-}" = --execute ] && [ "${WINMAC_GPU:-}" = metal
     esac
 fi
 ensure_windows_build
-set --  "$WINE" "$target_dir/$TARGET/release/winmac.exe" "$@"
+# `WINMAC_LOADER`: Wine's loader under a launcher's name, which the Dock shows for the game. `WINMAC_EXE`: a
+# copy of winmac.exe beside it carrying the game's icon (the build puts winmac.exe itself back as built).
+set --  "${WINMAC_LOADER:-$WINE}" "${WINMAC_EXE:-$target_dir/$TARGET/release/winmac.exe}" "$@"
 if [ "${WINMAC_METAL:-0}" = 1 ]; then
     cargo build --quiet --release -p winmac-metal-host --target x86_64-apple-darwin
     export WINMAC_METAL_BOX="$target_dir/metal-box.txt"

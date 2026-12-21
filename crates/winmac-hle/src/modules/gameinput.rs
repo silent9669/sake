@@ -284,6 +284,36 @@ impl MenuRelease {
     }
 }
 
+/// `WINMAC_MENU_SIGNAL=<file>`: a launcher's requests, looked for every 100 ms and removed when read (it
+/// cannot press F10 without macOS's Accessibility permission). An empty file opens or closes the menu;
+/// `key = value` lines change options as the menu would, as the settings file writes them.
+fn menu_signal() -> bool {
+    use std::time::{Duration, Instant};
+    static PATH: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    let Some(path) = PATH.get_or_init(|| std::env::var_os("WINMAC_MENU_SIGNAL").map(Into::into)) else {
+        return false;
+    };
+    static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|t| t.elapsed() < Duration::from_millis(100)) {
+        return false;
+    }
+    *last = Some(Instant::now());
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let _ = std::fs::remove_file(path);
+    let mut toggle = true;
+    for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
+        toggle = false;
+        let (key, value) = (key.trim(), value.trim());
+        if !crate::settings::set(key, value) {
+            tracing::warn!(key, value, "launcher: option not changed");
+        }
+    }
+    toggle
+}
+
 /// The host actions held before filtering, including the View + Menu chord.
 fn menu_actions(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> u32 {
     use crate::settings as menu;
@@ -314,6 +344,9 @@ fn menu_actions(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> u32 {
         .iter()
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
+    if menu_signal() {
+        held |= menu::TOGGLE;
+    }
     for pad in pads.iter().flatten() {
         held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
         // mac: View and Menu together.

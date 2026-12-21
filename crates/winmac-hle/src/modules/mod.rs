@@ -17,6 +17,8 @@ pub(crate) mod dscache;
 pub(crate) mod dsstore;
 #[cfg(windows)]
 pub mod dstorage;
+#[cfg(windows)]
+pub mod exit_game;
 pub(crate) mod dstorage_zlib;
 #[cfg(windows)]
 pub mod fidelityfx;

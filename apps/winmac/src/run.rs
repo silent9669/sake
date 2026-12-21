@@ -196,6 +196,9 @@ pub fn run(
         // SAFETY: `image` is the mapped title.
         unsafe { winmac_hle::modules::title_controls::install(image.base()) };
     }
+    // The pause menu's Exit Game ends the title (supported build only). No title thread runs yet.
+    // SAFETY: `image` is the mapped title.
+    unsafe { winmac_hle::modules::exit_game::install(image.base()) };
     // mac, diagnostics: every thread's stack while a frame is overdue
     // (`WINMAC_METAL_HITCH_STACKS` with `WINMAC_METAL_HITCH_MS`; off unless set).
     winmac_gpu::watch_hitches(winmac_loader::dump_stacks_now);

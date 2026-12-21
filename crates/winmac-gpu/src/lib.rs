@@ -61,7 +61,17 @@ mod caption;
 /// the whole game (a single-threaded fat-LTO link of several minutes).
 pub fn window_title() -> &'static str {
     static TITLE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    TITLE.get_or_init(|| title_with(std::env::var("WINMAC_REVISION").ok().as_deref()))
+    // `WINMAC_WINDOW_TITLE`: a launcher's name for the window (the title's own display name).
+    TITLE.get_or_init(|| {
+        named(std::env::var("WINMAC_WINDOW_TITLE").ok().as_deref())
+            .unwrap_or_else(|| title_with(std::env::var("WINMAC_REVISION").ok().as_deref()))
+    })
+}
+
+fn named(name: Option<&str>) -> Option<String> {
+    let name = name?.trim();
+    (!name.is_empty() && name.chars().count() <= 80 && !name.chars().any(char::is_control))
+        .then(|| name.to_owned())
 }
 
 fn title_with(revision: Option<&str>) -> String {

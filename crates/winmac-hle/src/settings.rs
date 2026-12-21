@@ -367,6 +367,23 @@ pub(crate) fn step(key: &str, by: isize) -> bool {
     true
 }
 
+/// Sets option `key` to `value` as the file writes it (`default` too), as the menu would (written to the
+/// file, in effect at once or on the next start, as the option says). False if nothing matched.
+pub(crate) fn set(key: &str, value: &str) -> bool {
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else {
+        return false;
+    };
+    let Some(o) = s.opts.iter().position(|o| o.def.key == key) else {
+        return false;
+    };
+    let Some(to) = parse(&s.opts[o].def, value) else {
+        return false;
+    };
+    menu::change(s, o, to);
+    true
+}
+
 fn read_settings(path: &Path) -> std::io::Result<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(text) if text.contains('\0') => Err(std::io::Error::new(

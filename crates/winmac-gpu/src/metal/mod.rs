@@ -926,6 +926,31 @@ fn hitch_ms() -> u64 {
 #[cfg(windows)]
 /// How often the frame line is written.
 const REPORT: Duration = Duration::from_secs(5);
+
+#[cfg(windows)]
+/// `WINMAC_FRAME_RATE_LINE=1`: the title's frames in each second and its longest frame, for a launcher's
+/// overlay (the frame summary comes every five seconds).
+fn frame_rate_line(now: Instant) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var("WINMAC_FRAME_RATE_LINE").as_deref() == Ok("1")) {
+        return;
+    }
+    static SECOND: std::sync::Mutex<Option<(Instant, Instant, u32, u64)>> = std::sync::Mutex::new(None);
+    let mut second = SECOND.lock().unwrap_or_else(|e| e.into_inner());
+    let (since, last, frames, worst) = second.get_or_insert((now, now, 0, 0));
+    *worst = (*worst).max((now - *last).as_nanos() as u64);
+    *last = now;
+    *frames += 1;
+    let elapsed = now - *since;
+    if elapsed >= Duration::from_secs(1) {
+        tracing::info!(
+            fps = format_args!("{:.1}", f64::from(*frames) / elapsed.as_secs_f64()),
+            worst_ms = format_args!("{:.0}", *worst as f64 / 1e6),
+            "frame rate line"
+        );
+        *second = Some((now, now, 0, 0));
+    }
+}
 #[cfg(windows)]
 /// Frames between checks that the drawable still has the window's size.
 pub(crate) const REFIT: u64 = 30;
@@ -1082,6 +1107,7 @@ impl Metal {
         LAST_PRESENT_NS.store(now.duration_since(epoch()).as_nanos().max(1) as u64, Ordering::Relaxed);
         let since = *p.since.get_or_insert(now);
         p.frames += 1;
+        frame_rate_line(now);
         p.cpu_ns += args.cpu_ns;
         p.fast_verify_frames += u64::from(texture::advance_verify_mode(now).unwrap_or(false));
         if let Some(last) = p.last.replace(now) {
