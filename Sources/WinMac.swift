@@ -63,7 +63,7 @@ struct WinMac {
     /// - `WINMAC_FRAME_RATE_LINE=1`: a frame-rate line every second, for Sake's overlay (the summary is every 5 s).
     /// - `WINMAC_LOADER`, `WINMAC_EXE`: Wine's loader under the game's name and a copy of winmac.exe with its icon,
     ///   so the Dock shows the game instead of "wine".
-    /// - `WINMAC_MENU_SIGNAL`: ⌘, opens WinMac's menu through a file, without the Accessibility permission.
+    /// - `WINMAC_MENU_SIGNAL`: Sake's option changes reach the running game through a file.
     private static let edits: [Edit] = [
         Edit(file: "crates/winmac-hle/src/modules/mod.rs", marker: "pub mod exit_game;",
              anchor: "#[cfg(windows)]\npub mod dstorage;\n",

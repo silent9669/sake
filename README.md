@@ -37,12 +37,16 @@ Game files are not included. Sake never downloads them.
   when the game closes.
 - **DualSense**: read natively, so the button prompts follow the last device used, with grip vibration and
   trigger feel. Other controllers get vibration too.
-- **⌘, in game opens Sake's Game Settings** in a Liquid Glass panel over the game: the same page as in Sake, so the
-  two always agree. Changes reach WinMac live through a file (no key press, so no Accessibility permission) and
-  apply as its own menu's would.
+- **Sake Engine F10 menu** (fn F10, or a pad's View and Menu together): a Graphics page with Sake's start-up options
+  (output resolution, render quality, ray tracing, Metal version, draw distance, densities, pipelines, scenery fix)
+  beside the engine's Picture, Controls, Keys and DualSense pages. Left/Right or the d-pad change a value in place,
+  Q/E or LB/RB change page. Graphics choices apply on the next start and Sake takes them as its own.
+- **The game window fills the screen** at any output size.
 - **The game's name and icon:** the window is titled with the game's own name, and the Dock shows its short name
   and logo instead of "wine".
-- **Live Liquid Glass overlay:** FPS shown and rendered, frame time, 1% low, GPU time and stutters, every second.
+- **Live Liquid Glass overlay:** Details shows FPS shown and rendered, frame time, 1% low, longest frame, GPU time
+  against the frame budget, upload and present time, memory, heat, session time and stutters. Compact shows the
+  FPS, its health and the 1% low.
 - Presets use WinMac's measured defaults: Metal 4 and 2× MetalFX frame generation. The frame-rate goal counts
   the frames you see, so a doubled 37 FPS meets a 30 FPS goal.
 - Sessions, tuning and Game Settings (WinMac's `settings.ini`, the same file its F10 menu writes) work as with VODKA.
@@ -54,7 +58,7 @@ Game files are not included. Sake never downloads them.
 - **For This Mac** reads your chip, GPU cores and memory. Smaller GPUs, such as an M3 Pro, get a Balanced render
   scale and 75% draw distance. Every tier keeps ray tracing on (with it off the game skips its lighting and the
   picture goes dark), Metal 3, frame generation off and full shader prewarm, the most stable combination.
-- A Liquid Glass FPS overlay over the game. **⌘O** cycles Details, Compact and Hide, and **⌘,** opens the game's settings menu.
+- A Liquid Glass FPS overlay over the game. **⌘O** cycles Details, Compact and Hide.
 - The game shows its own icon in the Dock, made from the logo in your game folder, instead of Wine's.
 
 **Sessions**

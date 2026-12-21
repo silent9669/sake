@@ -334,7 +334,7 @@ struct GameSettingsView: View {
                     .foregroundStyle(.secondary)
             }
             if locked {
-                Label("The game's own options are locked while it runs. Press ⌘, in game.", systemImage: "lock")
+                Label("The game's own options are locked while it runs. Press fn F10 in game.", systemImage: "lock")
                     .font(.callout)
                     .foregroundStyle(.orange)
             }

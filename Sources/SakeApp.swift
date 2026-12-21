@@ -491,8 +491,16 @@ final class FPSStats: ObservableObject {
     /// WinMac: its summaries give the GPU's time per frame and its hitch lines the stutters.
     @Published var winmac = false
     @Published var gpuMs: Double = 0
+    @Published var uploadMs: Double = 0
+    @Published var presentMs: Double = 0
+    @Published var metalMiB: Double = 0
+    @Published var drawable = ""
+    @Published var memoryGB: Double = 0
     @Published var stutters = 0
+    /// The frame-rate limit the game started with, for the HUD's health colour and GPU budget.
+    @Published var cap = 0
     var frameGeneration = false
+    var started = Date()
 
     var frameMs: Double { presentFPS > 0 ? 1000 / presentFPS : 0 }
     var low1Percent: Double { p99Ms > 0 ? 1000 / p99Ms : 0 }
@@ -513,8 +521,14 @@ final class FPSStats: ObservableObject {
         mode = .off
         winmac = false
         gpuMs = 0
+        uploadMs = 0
+        presentMs = 0
+        metalMiB = 0
+        drawable = ""
+        memoryGB = 0
         stutters = 0
         frameGeneration = false
+        started = Date()
     }
 }
 
@@ -594,6 +608,8 @@ final class GameOptionsStore: ObservableObject {
         "texture_detail", "draw_scale", "crowd_density", "traffic_density", "depth_of_field", "heat_haze",
         "upscaler_sharpener", "ray_reconstruction", "neural_rendering", "neural_rendering_scale",
         "frame_generator", "reflex", "frame_warp", "frame_warp_reach", "macos_upscaler",
+        "output_size", "render_quality", "ray_tracing", "metal_api", "draw_distance", "crowd_density",
+        "traffic_density", "prepare_pipelines", "scenery_fix",
     ]
 
     @Published private(set) var options: [GameOption] = []
@@ -895,7 +911,6 @@ final class LauncherModel: ObservableObject {
     @Published var toolkitVersion = "missing"
     @Published var binaryReady = false
     @Published var fxcReady = false
-    @Published var keysAllowed = false
     @Published var configReady = false
     @Published var probePassed = false
     @Published var gameExecutable: URL?
@@ -921,7 +936,6 @@ final class LauncherModel: ObservableObject {
 
     let fps = FPSStats()
     private var hud: FPSHUDController?
-    private let quickMenu = QuickMenuController()
     private var metricsBuffer = ""
     private var process: Process?
     private var autoInput: Pipe?
@@ -945,6 +959,7 @@ final class LauncherModel: ObservableObject {
         installHotKeyHandler()
         sessions.scan(paths.playLogs)
         sessions.scan(winmac.logs)
+        if engine == .winmac { absorbWinMacLaunchChoices() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             self?.checkForUpdates(silent: true)
         }
@@ -956,7 +971,7 @@ final class LauncherModel: ObservableObject {
                             Unmanaged.passUnretained(self).toOpaque(), &hotKeyHandler)
     }
 
-    /// Game keys, held only while the game runs so other apps keep ⌘O, ⌘, and F9.
+    /// Game keys, held only while the game runs so other apps keep ⌘O and F9.
     private func setGameHotKeys(_ on: Bool) {
         hotKeys.forEach { UnregisterEventHotKey($0) }
         hotKeys = []
@@ -964,7 +979,6 @@ final class LauncherModel: ObservableObject {
         let keys: [(UInt32, UInt32, UInt32)] = [
             (UInt32(kVK_ANSI_O), UInt32(cmdKey), HotKey.overlay),
             (UInt32(kVK_F9), 0, HotKey.overlay),
-            (UInt32(kVK_ANSI_Comma), UInt32(cmdKey), HotKey.gameSettings),
         ]
         for (code, modifiers, action) in keys {
             var ref: EventHotKeyRef?
@@ -977,42 +991,82 @@ final class LauncherModel: ObservableObject {
 
     func handleHotKey(_ action: UInt32) {
         guard isRunning else { return }
-        if action == HotKey.gameSettings { openGameMenu() } else { cyclePerformanceHUD() }
-    }
-
-    /// The runtime opens its menu on F10, which a MacBook's top row only sends with fn: send it to the game.
-    private func openGameMenu() {
-        // WinMac takes requests through a file: no key to send, so no Accessibility permission.
-        if engine == .winmac {
-            quickMenu.toggle(model: self)
-            return
-        }
-        guard AXIsProcessTrusted() || CGPreflightPostEventAccess() else {
-            allowGameKeys()
-            appendLog("Allow Sake in System Settings > Privacy & Security > Accessibility, then press ⌘, again.")
-            return
-        }
-        guard let game = NSWorkspace.shared.frontmostApplication,
-              game.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
-            appendLog("⌘,: the game window was not found.")
-            return
-        }
-        appendLog("⌘,: opening the game's settings menu.")
-        // The runtime reads the keyboard once a frame: hold F10 for several frames so it sees the press.
-        let pid = game.processIdentifier
-        func send(_ down: Bool) {
-            guard let event = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState),
-                                      virtualKey: CGKeyCode(kVK_F10), keyDown: down) else { return }
-            event.flags = []
-            event.postToPid(pid)
-        }
-        send(true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { send(false) }
+        cyclePerformanceHUD()
     }
 
     var winmacSettingsFile: URL { WinMac.settingsFile(title: "7952987A") }
 
     /// One option change for WinMac, applied as its menu would. Lines WinMac has not read yet are kept.
+    /// The engine's F10 Graphics page: Sake's start-up options under the names its settings file gives them.
+    var winmacLaunchValues: [(key: String, value: String)] {
+        let quality: String
+        switch renderScale {
+        case .auto, .balanced: quality = "balanced"
+        case .native, .ultraQuality, .quality: quality = "quality"
+        case .performance, .ultraPerformance: quality = "performance"
+        }
+        return [
+            ("output_size", output.rawValue), ("render_quality", quality), ("ray_tracing", rayTracing ? "on" : "off"),
+            ("metal_api", graphicsAPI == .metal4 ? "metal4" : "metal3"),
+            ("draw_distance", drawScale == .standard ? "" : drawScale.label),
+            ("crowd_density", crowdDensity == .standard ? "" : crowdDensity.label),
+            ("traffic_density", trafficDensity == .standard ? "" : trafficDensity.label),
+            ("prepare_pipelines", prewarm ? "on" : "off"), ("scenery_fix", sceneryFix ? "on" : "off"),
+        ]
+    }
+
+    /// Takes a value chosen on F10's Graphics page into Sake's settings. False if the key or value is not one of them.
+    private func applyWinMacLaunch(_ key: String, _ value: String) -> Bool {
+        func percent<T: CaseIterable & RawRepresentable>(_: T.Type) -> T? where T.RawValue == String {
+            guard let n = Double(value.replacingOccurrences(of: "%", with: "")) else { return nil }
+            return T.allCases.first { Double($0.rawValue).map { abs($0 - n / 100) < 0.001 } ?? false }
+        }
+        switch key {
+        case "output_size": guard let v = OutputSize(rawValue: value) else { return false }; output = v
+        case "render_quality":
+            switch value {
+            case "quality": renderScale = .quality
+            case "balanced": renderScale = .balanced
+            case "performance": renderScale = .performance
+            default: return false
+            }
+        case "ray_tracing": rayTracing = value == "on"
+        case "metal_api": graphicsAPI = value == "metal4" ? .metal4 : .metal3
+        case "draw_distance": guard let v = percent(DrawScaleOption.self) else { return false }; drawScale = v
+        case "crowd_density": guard let v = percent(DensityOption.self) else { return false }; crowdDensity = v
+        case "traffic_density": guard let v = percent(DensityOption.self) else { return false }; trafficDensity = v
+        case "prepare_pipelines": prewarm = value == "on"
+        case "scenery_fix": sceneryFix = value == "on"
+        default: return false
+        }
+        return true
+    }
+
+    /// Choices made on F10's Graphics page become Sake's own (the preset turns Custom); the file goes back to
+    /// `default`, which shows what Sake starts with. Only while the game is not running: the engine owns the file then.
+    func absorbWinMacLaunchChoices() {
+        guard !isRunning, let text = try? String(contentsOf: winmacSettingsFile, encoding: .utf8) else { return }
+        let keys = Set(winmacLaunchValues.map(\.key))
+        var lines = text.components(separatedBy: "\n")
+        var changed: [String] = []
+        for (i, line) in lines.enumerated() {
+            let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count == 2, keys.contains(parts[0]), parts[1] != "default" else { continue }
+            if applyWinMacLaunch(parts[0], parts[1]) { changed.append("\(parts[0]) = \(parts[1])") }
+            lines[i] = "\(parts[0]) = default"
+        }
+        guard lines.joined(separator: "\n") != text else { return }
+        try? lines.joined(separator: "\n").write(to: winmacSettingsFile, atomically: true, encoding: .utf8)
+        guard !changed.isEmpty else { return }
+        if preset != .custom {
+            applyingPreset = true
+            preset = .custom
+            applyingPreset = false
+        }
+        saveSettings()
+        appendLog("Taken from the game's Graphics menu: \(changed.joined(separator: ", ")).")
+    }
+
     func changeWinMacOption(_ key: String, _ value: String) {
         let pending = (try? String(contentsOf: winmac.menuSignal, encoding: .utf8)) ?? ""
         try? (pending + "\(key) = \(value)\n").write(to: winmac.menuSignal, atomically: true, encoding: .utf8)
@@ -1215,6 +1269,15 @@ final class LauncherModel: ObservableObject {
         saveSettings()
     }
 
+    /// The window's start-up options by the name F10's Graphics page gives them.
+    private static let launchKeys: [AnyKeyPath: String] = [
+        \LauncherModel.output: "output_size", \LauncherModel.renderScale: "render_quality",
+        \LauncherModel.rayTracing: "ray_tracing", \LauncherModel.graphicsAPI: "metal_api",
+        \LauncherModel.drawScale: "draw_distance", \LauncherModel.crowdDensity: "crowd_density",
+        \LauncherModel.trafficDensity: "traffic_density", \LauncherModel.prewarm: "prepare_pipelines",
+        \LauncherModel.sceneryFix: "scenery_fix",
+    ]
+
     /// Writes one launch option from the UI: a manual change turns the preset into Custom.
     func setOption<T>(_ keyPath: ReferenceWritableKeyPath<LauncherModel, T>, _ value: T, custom: Bool = true) {
         self[keyPath: keyPath] = value
@@ -1222,6 +1285,10 @@ final class LauncherModel: ObservableObject {
         if isRunning && engine == .winmac {
             if keyPath == \LauncherModel.frameCap { changeWinMacOption("frame_rate", "\(frameCap)") }
             if keyPath == \LauncherModel.frameGeneration { changeWinMacOption("frame_generation", frameGeneration == .off ? "off" : "on") }
+            if keyPath == \LauncherModel.frameCap { fps.cap = frameCap }
+            if let key = Self.launchKeys[keyPath], let value = winmacLaunchValues.first(where: { $0.key == key })?.value {
+                changeWinMacOption(key, value.isEmpty ? "default" : value)
+            }
         }
         if custom && preset != .custom {
             applyingPreset = true
@@ -1353,6 +1420,7 @@ final class LauncherModel: ObservableObject {
         appendLog("Status refreshed: \(statusSummary)")
     }
 
+
     func refreshStatusSilently() {
         let fm = FileManager.default
         forkReady = fm.isExecutableFile(atPath: paths.fork.appendingPathComponent("start-macos.sh").path)
@@ -1363,15 +1431,6 @@ final class LauncherModel: ObservableObject {
         binaryReady = fm.isExecutableFile(atPath: paths.binary.path)
         fxcReady = fm.fileExists(atPath: paths.fxc.path)
         configReady = !gamePath.isEmpty && configMatches(gamePath, paths: paths)
-        keysAllowed = AXIsProcessTrusted() || CGPreflightPostEventAccess()
-    }
-
-    /// ⌘, sends F10 to the game, which macOS allows only once Sake is on for Accessibility. Shows the system prompt
-    /// (which adds Sake to that list) and opens the list.
-    func allowGameKeys() {
-        _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
-        CGRequestPostEventAccess()
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
 
     func refreshDependencies() {
@@ -1557,6 +1616,11 @@ final class LauncherModel: ObservableObject {
                 if let low = fps.history.suffix(30).min(), low > 0 { fps.p99Ms = 1000 / low }
             } else if line.contains("metal frame summary") {
                 if let v = metricValue(line, "gpu_ms="), v > 0 { fps.gpuMs = v }
+                if let v = metricValue(line, "upload_ms=") { fps.uploadMs = v }
+                if let v = metricValue(line, "present_ms=") { fps.presentMs = v }
+                if let v = metricValue(line, "wrapped_mib=") { fps.metalMiB = v }
+                if let r = line.range(of: "drawable=") { fps.drawable = String(line[r.upperBound...].prefix { !$0.isWhitespace }) }
+                fps.memoryGB = MachineInfo.memoryInUseGB()
             } else if line.contains("metal hitch:") {
                 fps.stutters += 1
             } else if line.contains("Frame Generation active") {
@@ -2193,6 +2257,7 @@ final class LauncherModel: ObservableObject {
         if let icon = GameIcon.prepare(for: exe) { env["SAKE_GAME_ICON"] = icon.path }
         fps.reset()
         fps.mode = perfOverlay ? .full : .off
+        fps.cap = frameCap
         metricsBuffer = ""
         appendLog("Launching \(exe.lastPathComponent) with \(preset.rawValue) preset.")
         startGameSession()
@@ -2213,6 +2278,8 @@ final class LauncherModel: ObservableObject {
         env["RAYS"] = rayTracing ? "1" : "0"
         if rayTracing { env["RAYS_PLUS"] = "1" }
         env["WINMAC_OUTPUT"] = "\(output.size.width)x\(output.size.height)"
+        // The window fills the screen at any output size (Sake Engine); the picture is scaled to it.
+        env["WINMAC_WINDOW_FILL"] = "1"
         switch renderScale {
         case .auto, .balanced: break
         case .native, .ultraQuality, .quality: env["WINMAC_UPSCALER_MODE"] = "quality"
@@ -2242,6 +2309,10 @@ final class LauncherModel: ObservableObject {
         env["WINMAC_PAD_RUMBLE"] = "1"
         // Frames over 100 ms get a line naming where the time went: what the session report counts as stutters.
         env["WINMAC_METAL_HITCH_MS"] = "100"
+        // What this run starts with, for the defaults F10's Graphics page shows.
+        for (key, value) in winmacLaunchValues where !value.isEmpty {
+            env["SAKE_LAUNCH_" + key.uppercased()] = value
+        }
         return env
     }
 
@@ -2250,6 +2321,7 @@ final class LauncherModel: ObservableObject {
             appendLog("Cannot play: \(statusSummary)")
             return
         }
+        absorbWinMacLaunchChoices()
         saveSettings()
         if !winmac.patched, let patch = Bundle.main.url(forResource: "exit_game", withExtension: "rs") {
             do {
@@ -2322,6 +2394,7 @@ final class LauncherModel: ObservableObject {
         fps.winmac = true
         gameOptions.live = { [weak self] key, value in self?.changeWinMacOption(key, value) }
         fps.mode = perfOverlay ? .full : .off
+        fps.cap = frameCap
         metricsBuffer = ""
         appendLog("Launching \(exe.lastPathComponent) on WinMac \(winmac.version ?? "") with \(preset.rawValue) preset.")
         startGameSession()
@@ -2329,6 +2402,7 @@ final class LauncherModel: ObservableObject {
             arguments: ["-c", "exec \"$0\" \"$1\" > \"$2\" 2>&1", winmac.launcher.path, exe.path, log.path],
             environment: env, label: "Game", directory: winmac.root, markRunning: true) { [weak self] status in
             self?.endWinMacWine()
+            DispatchQueue.main.async { self?.absorbWinMacLaunchChoices() }
             if prepare, status == 0 { UserDefaults.standard.set(key, forKey: "winmacPipelines") }
             self?.appendLog(status == 0 ? "Game exited normally." : "Game exited with code \(status).")
         }
@@ -2337,6 +2411,12 @@ final class LauncherModel: ObservableObject {
     /// Downloads WinMac's latest release (checked against GitHub's SHA-256), lays it over the checkout while
     /// keeping its builds, logs and config, adds Exit Game, then runs its setup.sh (only changed parts rebuild).
     func installWinMac() {
+        // Sake Engine: the checkout is a git repository carrying Sake's own engine commits, which a release would
+        // overwrite.
+        if FileManager.default.fileExists(atPath: winmac.root.appendingPathComponent(".git").path) {
+            appendLog("\(winmac.root.path) is Sake Engine (git, with Sake's engine changes): update it with git, not a WinMac release.")
+            return
+        }
         let script = """
         set -e
         ROOT="$1"; TMP=$(mktemp -d)
@@ -2381,7 +2461,6 @@ final class LauncherModel: ObservableObject {
     /// for the HUD, and keep Sake out of App Nap so it stays responsive while the game has focus.
     private func startGameSession() {
         refreshStatusSilently()
-        if !keysAllowed && engine == .vodka { appendLog("⌘, needs Sake allowed under Accessibility: Setup > Allow.") }
         tailStart = Date()
         sessionSettings = settingsSnapshot
         gameActivity = ProcessInfo.processInfo.beginActivity(
@@ -2402,7 +2481,6 @@ final class LauncherModel: ObservableObject {
         tailHandle = nil
         if let activity = gameActivity { ProcessInfo.processInfo.endActivity(activity) }
         gameActivity = nil
-        quickMenu.close()
         gameOptions.live = nil
         gameOptions.load()
         gameOptions.load()
@@ -2566,7 +2644,6 @@ final class LauncherModel: ObservableObject {
 
 enum HotKey {
     static let overlay: UInt32 = 1
-    static let gameSettings: UInt32 = 2
 }
 
 private func sakeHotKeyHandler(_ call: EventHandlerCallRef?, _ event: EventRef?, _ userData: UnsafeMutableRawPointer?) -> OSStatus {
@@ -2647,75 +2724,172 @@ struct FPSHUDView: View {
     var body: some View {
         Group {
             switch stats.mode {
-            case .off:
-                EmptyView()
-            case .simple:
-                panel(simple: true)
-            case .full:
-                panel(simple: false)
+            case .off: EmptyView()
+            case .simple: compact
+            case .full: details
             }
         }
         .environment(\.colorScheme, .dark)
     }
 
-    private func panel(simple: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(stats.presentFPS > 0 ? "\(Int(stats.presentFPS.rounded()))" : "—")
-                    .font(.system(size: 36, weight: .bold, design: .rounded))
+    private var fpsText: String { stats.presentFPS > 0 ? "\(Int(stats.presentFPS.rounded()))" : "—" }
+
+    /// Green at the limit, yellow a quarter under it, orange below.
+    private var health: Color {
+        let goal = Double(stats.cap > 0 ? stats.cap : 30)
+        let real = stats.renderFPS > 0 ? stats.renderFPS : stats.presentFPS
+        guard real > 0 else { return .white.opacity(0.4) }
+        return real >= goal * 0.93 ? .green : real >= goal * 0.75 ? .yellow : .orange
+    }
+
+    private var fgFactor: Int? {
+        guard stats.generatedFPS > 0.5 else { return nil }
+        return max(2, Int((stats.presentFPS / max(stats.renderFPS, 0.1)).rounded()))
+    }
+
+    // MARK: Compact: the rate, its health, the 1% low and frame generation.
+
+    private var compact: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Circle().fill(health).frame(width: 7, height: 7).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(fpsText)
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(.white)
                     .contentTransition(.numericText())
-                Text("FPS")
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.62))
-                Spacer()
-                if stats.generatedFPS > 0.5 {
-                    pill("FG \(max(2, Int((stats.presentFPS / max(stats.renderFPS, 0.1)).rounded())))×", tint: .white)
-                } else if stats.gpuHang {
-                    pill("GPU hang", tint: .orange)
-                }
+                Text("FPS").font(.system(size: 10, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.6))
             }
-            HStack(spacing: 18) {
-                metric("Render", stats.renderFPS > 0 ? String(format: "%.0f", stats.renderFPS) : "—")
+            if stats.low1Percent > 0 {
+                Text("1% \(Int(stats.low1Percent.rounded()))")
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+            if let fg = fgFactor { pill("FG \(fg)×", tint: .white) } else if stats.gpuHang { pill("GPU hang", tint: .orange) }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .glassEffect(.regular.tint(Color.black.opacity(0.34)), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 1))
+    }
+
+    // MARK: Details
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Circle().fill(health).frame(width: 9, height: 9).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 4 }
+                Text(fpsText)
+                    .font(.system(size: 38, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("FPS").font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.62))
+                    if stats.renderFPS > 0, fgFactor != nil {
+                        Text("\(Int(stats.renderFPS.rounded())) rendered")
+                            .font(.system(size: 10, weight: .medium, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                }
+                Spacer()
+                if let fg = fgFactor { pill("FG \(fg)×", tint: .white) } else if stats.gpuHang { pill("GPU hang", tint: .orange) }
+            }
+            FPSGraph(values: stats.history, goal: Double(stats.cap))
+                .frame(height: 34)
+            section("Frames") {
                 metric("Frame", stats.frameMs > 0 ? String(format: "%.1f ms", stats.frameMs) : "—")
                 metric("1% low", stats.low1Percent > 0 ? String(format: "%.0f", stats.low1Percent) : "—")
+                metric("Longest", stats.longestMs > 0 ? String(format: "%.0f ms", stats.longestMs) : "—")
             }
-            if !simple && stats.winmac {
-                FPSGraph(values: stats.history)
-                    .frame(height: 24)
-                HStack(spacing: 18) {
-                    metric("GPU", stats.gpuMs > 0 ? String(format: "%.1f ms", stats.gpuMs) : "—")
-                    metric("Longest", stats.longestMs > 0 ? String(format: "%.0f ms", stats.longestMs) : "—")
-                    metric("Stutters", "\(stats.stutters)")
+            if stats.winmac {
+                gpuBudget
+                section("Memory") {
+                    metric("Mac", stats.memoryGB > 0 ? String(format: "%.1f / %d GB", stats.memoryGB, MachineInfo.current.memoryGB) : "—")
+                    metric("Metal", stats.metalMiB > 0 ? String(format: "%.1f GB", stats.metalMiB / 1024) : "—")
+                    metric("Heat", thermal)
                 }
-            } else if !simple {
-                FPSGraph(values: stats.history)
-                    .frame(height: 24)
-                HStack(spacing: 18) {
-                    metric("Longest", stats.longestMs > 0 ? String(format: "%.1f ms", stats.longestMs) : "—")
+                section("Session") {
+                    metric("Time", elapsed)
+                    metric("Stutters", "\(stats.stutters)")
+                    metric("Window", stats.drawable.isEmpty ? "—" : stats.drawable.replacingOccurrences(of: "x", with: "×"))
+                }
+            } else {
+                section("Render") {
                     metric("Prepare", stats.prepMs > 0 ? String(format: "%.2f ms", stats.prepMs) : "—")
                     metric("Wait", stats.frameWaitMs > 0 ? String(format: "%.1f ms", stats.frameWaitMs) : "—")
-                }
-                HStack(spacing: 18) {
                     metric("PSO wait", stats.psoMs > 0 ? String(format: "%.2f ms", stats.psoMs) : "—")
+                }
+                section("Work") {
                     metric("Draws", stats.drawsPerFrame > 0 ? String(format: "%.0f", stats.drawsPerFrame) : "—")
                     metric("DXR", stats.dxrBuilds > 0 ? String(format: "%.0f", stats.dxrBuilds) : "—")
+                    metric("Heat", thermal)
                 }
             }
             HStack(spacing: 12) {
-                keyHint("⌘O", simple ? "Hide" : "Compact")
-                keyHint("⌘,", "Game settings")
+                keyHint("⌘O", "Compact")
+                keyHint("fn F10", "Settings")
             }
         }
+        .foregroundStyle(.white)
         .padding(16)
-        .frame(width: simple ? 260 : 300)
+        .frame(width: 320)
         .glassEffect(.regular.tint(Color.black.opacity(0.34)),
                      in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
         )
+    }
+
+    /// GPU time per rendered frame against the time the frame-rate limit allows.
+    private var gpuBudget: some View {
+        let budget = 1000 / Double(stats.cap > 0 ? stats.cap : 30)
+        let share = stats.gpuMs / budget
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("GPU").font(.system(size: 9, weight: .bold, design: .rounded)).foregroundStyle(.white.opacity(0.45))
+                Spacer()
+                Text(stats.gpuMs > 0 ? String(format: "%.1f of %.0f ms", stats.gpuMs, budget) : "—")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.12))
+                    Capsule().fill(share > 1 ? Color.orange : share > 0.85 ? Color.yellow : Color.green)
+                        .frame(width: geo.size.width * min(max(share, 0), 1))
+                }
+            }
+            .frame(height: 5)
+            HStack(spacing: 18) {
+                metric("Upload", stats.uploadMs > 0 ? String(format: "%.1f ms", stats.uploadMs) : "—")
+                metric("Present", stats.presentMs > 0 ? String(format: "%.1f ms", stats.presentMs) : "—")
+                metric("Busy", stats.gpuMs > 0 ? String(format: "%.0f%%", min(share, 9.99) * 100) : "—")
+            }
+        }
+    }
+
+    private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title.uppercased()).font(.system(size: 9, weight: .bold, design: .rounded)).foregroundStyle(.white.opacity(0.45))
+            HStack(spacing: 18) { content() }
+        }
+    }
+
+    private var thermal: String {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: return "Cool"
+        case .fair: return "Warm"
+        case .serious: return "Hot"
+        case .critical: return "Throttling"
+        @unknown default: return "—"
+        }
+    }
+
+    private var elapsed: String {
+        let seconds = Int(Date().timeIntervalSince(stats.started))
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 
     private func metric(_ label: String, _ value: String) -> some View {
@@ -2756,12 +2930,18 @@ struct FPSHUDView: View {
 
 struct FPSGraph: View {
     let values: [Double]
+    var goal: Double = 0
     var color: Color = .white
 
     var body: some View {
         Canvas { context, size in
             guard values.count > 1 else { return }
             let upper = max(values.max() ?? 60, 60)
+            if goal > 0 {
+                let y = size.height * (1 - CGFloat(goal / upper))
+                context.stroke(Path { $0.move(to: CGPoint(x: 0, y: y)); $0.addLine(to: CGPoint(x: size.width, y: y)) },
+                               with: .color(color.opacity(0.28)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            }
             var path = Path()
             for (index, value) in values.enumerated() {
                 let x = size.width * CGFloat(index) / CGFloat(values.count - 1)
@@ -2993,11 +3173,6 @@ struct ContentView: View {
         checks.filter { !$0.ok && !["D3D12 and DXR probe", "Saved game config", "Sake's WinMac additions"].contains($0.title) }
     }
 
-    private var keysCheck: ReadinessCheck {
-        ReadinessCheck(ok: model.keysAllowed, title: "⌘, in game",
-                       detail: model.keysAllowed ? "Allowed" : "Allow Sake under Accessibility. Needed again after each Sake update.")
-    }
-
     // MARK: Rows
 
     private func toggle(_ title: String, _ symbol: String, _ keyPath: ReferenceWritableKeyPath<LauncherModel, Bool>,
@@ -3088,7 +3263,7 @@ struct ContentView: View {
             Section("Session") {
                 toggle("Keep Mac awake", "cup.and.saucer", \.keepAwake)
                 toggle("Show FPS overlay at launch", "gauge.with.needle", \.perfOverlay,
-                       help: "⌘O cycles the overlay while playing: Details, Compact, Hide. ⌘, opens the game's settings.")
+                       help: "⌘O cycles the overlay while playing: Details, Compact, Hide. fn F10 opens the game's settings menu.")
                 toggle("Apple Metal HUD", "chart.bar.doc.horizontal", \.metalHUD,
                        help: "Apple's own overlay with GPU time, top right of the game.")
             }
@@ -3122,17 +3297,6 @@ struct ContentView: View {
                         model.installWinMac()
                     }
                     .disabled(model.isBusy || model.isRunning)
-                }
-                if model.engine == .vodka {
-                    HStack {
-                        StatusRow(check: keysCheck)
-                        if !model.keysAllowed {
-                            Button("Allow…") { model.allowGameKeys() }
-                        }
-                    }
-                    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                        model.refreshStatusSilently()
-                    }
                 }
             }
         } right: {
