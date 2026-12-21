@@ -881,16 +881,16 @@ final class LauncherModel: ObservableObject {
     @Published var submitAhead: Bool = false
     @Published var autoTune: Bool = false
     @Published var fullscreen: Bool = false
-    @Published var engine: Engine = .winmac {
+    @Published var engine: Engine = .sake {
         didSet {
-            gameOptions.use(engine == .winmac ? WinMac.settingsFile(title: "7952987A")
+            gameOptions.use(engine.isWinMac ? WinMac.settingsFile(title: "7952987A")
                 : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/vodka-macos/data/7952987A/settings.ini"))
         }
     }
     @Published var winmacPath = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("WinMac").path
-    var winmac: WinMac { WinMac(root: URL(fileURLWithPath: winmacPath)) }
+    var winmac: WinMac { WinMac(root: engine == .winmac ? WinMac.upstream : URL(fileURLWithPath: winmacPath)) }
     /// Where the running engine writes its play logs.
-    var playLogs: URL { engine == .winmac ? winmac.logs : paths.playLogs }
+    var playLogs: URL { engine.isWinMac ? winmac.logs : paths.playLogs }
     @Published var metalHUD: Bool = false
     @Published var textureMemory: String = ""
     @Published var lightTileFix: Bool = false
@@ -959,7 +959,7 @@ final class LauncherModel: ObservableObject {
         installHotKeyHandler()
         sessions.scan(paths.playLogs)
         sessions.scan(winmac.logs)
-        if engine == .winmac { absorbWinMacLaunchChoices() }
+        if engine.isWinMac { absorbWinMacLaunchChoices() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             self?.checkForUpdates(silent: true)
         }
@@ -1085,11 +1085,11 @@ final class LauncherModel: ObservableObject {
     }
 
     var engineReady: Bool {
-        engine == .winmac ? winmac.ready : forkReady && wineReady && binaryReady
+        engine.isWinMac ? winmac.ready : forkReady && wineReady && binaryReady
     }
 
     var statusSummary: String {
-        if engine == .winmac {
+        if engine.isWinMac {
             if !winmac.installed { return "WinMac not installed" }
             if !winmac.ready { return "WinMac not built" }
             if gameExecutable == nil { return "Game not found" }
@@ -1136,7 +1136,7 @@ final class LauncherModel: ObservableObject {
         autoTune = d.object(forKey: "autoTune") as? Bool ?? false
         fullscreen = d.object(forKey: "fullscreen") as? Bool ?? false
         if let path = d.string(forKey: "winmacPath") { winmacPath = path }
-        engine = d.string(forKey: "engine").flatMap(Engine.init) ?? (winmac.installed ? .winmac : .vodka)
+        engine = d.string(forKey: "engine").map { $0 == "winmac" ? "sake" : $0 }.flatMap(Engine.init) ?? (winmac.installed ? .sake : .vodka)
         metalHUD = d.object(forKey: "metalHUD") as? Bool ?? false
         textureMemory = d.string(forKey: "textureMemory") ?? ""
         lightTileFix = d.object(forKey: "lightTileFix") as? Bool ?? false
@@ -1234,12 +1234,12 @@ final class LauncherModel: ObservableObject {
             break
         }
         // VODKA's frame generation hung the GPU; WinMac's is its measured default.
-        frameGeneration = engine == .winmac ? .x2 : .off
+        frameGeneration = engine.isWinMac ? .x2 : .off
         textureDetail = .standard
         drawScale = .standard
         crowdDensity = .standard
         trafficDensity = .standard
-        graphicsAPI = engine == .winmac ? .metal4 : .metal3
+        graphicsAPI = engine.isWinMac ? .metal4 : .metal3
         rayTracing = true
         framePriority = true
         reducedPostFX = false
@@ -1282,7 +1282,7 @@ final class LauncherModel: ObservableObject {
     func setOption<T>(_ keyPath: ReferenceWritableKeyPath<LauncherModel, T>, _ value: T, custom: Bool = true) {
         self[keyPath: keyPath] = value
         // The two launch options WinMac also has live: the running game follows at once.
-        if isRunning && engine == .winmac {
+        if isRunning && engine.isWinMac {
             if keyPath == \LauncherModel.frameCap { changeWinMacOption("frame_rate", "\(frameCap)") }
             if keyPath == \LauncherModel.frameGeneration { changeWinMacOption("frame_generation", frameGeneration == .off ? "off" : "on") }
             if keyPath == \LauncherModel.frameCap { fps.cap = frameCap }
@@ -2171,7 +2171,7 @@ final class LauncherModel: ObservableObject {
     }
 
     func play() {
-        if engine == .winmac { return playWinMac() }
+        if engine.isWinMac { return playWinMac() }
         guard forkReady, wineReady, binaryReady, gameReady, let exe = gameExecutable, !isBusy, !isRunning else {
             appendLog("Cannot play: \(statusSummary)")
             return
@@ -2513,7 +2513,7 @@ final class LauncherModel: ObservableObject {
         guard let proc = process, proc.isRunning else { return }
         appendLog("Stopping...")
         proc.terminate()
-        if engine == .winmac { endWinMacWine() }
+        if engine.isWinMac { endWinMacWine() }
     }
 
     func openLogs() {
@@ -3141,10 +3141,10 @@ struct ContentView: View {
     }
 
     private var checks: [ReadinessCheck] {
-        if model.engine == .winmac {
+        if model.engine.isWinMac {
             let w = model.winmac
             return [
-                ReadinessCheck(ok: w.installed, title: "WinMac", detail: w.installed ? (w.version ?? "Installed") : "Install below"),
+                ReadinessCheck(ok: w.installed, title: model.engine.label, detail: w.installed ? (w.version ?? "Installed") : (model.engine == .winmac ? "Install below" : "Missing")),
                 ReadinessCheck(ok: w.ready, title: "Wine, D3DMetal and Metal bridge", detail: w.ready ? "Built" : "Needs Apple's Game Porting Toolkit .dmg in Downloads, then Install"),
                 ReadinessCheck(ok: w.patched, title: "Sake's WinMac additions", detail: w.patched ? "Exit Game, window name, live frame rate" : "Added on next Play"),
                 ReadinessCheck(ok: model.gameReady, title: "Game files",
@@ -3194,7 +3194,7 @@ struct ContentView: View {
     // MARK: Performance
 
     @ViewBuilder private var performancePane: some View {
-        if model.engine == .winmac { winmacPerformance } else { vodkaPerformance }
+        if model.engine.isWinMac { winmacPerformance } else { vodkaPerformance }
     }
 
     private var winmacPerformance: some View {

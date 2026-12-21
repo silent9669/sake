@@ -9,7 +9,7 @@ the frame rate you want.
 
 ## Install
 
-1. Download `Sake-0.9.1.dmg` from [Releases](https://github.com/silent9669/sake/releases/latest) and drag
+1. Download `Sake-0.9.2.dmg` from [Releases](https://github.com/silent9669/sake/releases/latest) and drag
    **Sake** to **Applications**. A zip is attached too.
 2. First launch only: open Sake, click **Done** when macOS says it cannot verify the app, then go to
    **System Settings → Privacy & Security → Open Anyway**.

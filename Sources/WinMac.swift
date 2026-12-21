@@ -2,16 +2,21 @@ import Foundation
 
 /// Which program runs the game. WinMac encodes the game's GPU work for Metal itself; VODKA hands it to D3DMetal.
 enum Engine: String, CaseIterable, Identifiable {
+    case sake = "sake"
     case winmac = "winmac"
     case vodka = "vodka"
     var id: String { rawValue }
 
     var label: String {
         switch self {
+        case .sake: return "Sake"
         case .winmac: return "WinMac"
         case .vodka: return "VODKA"
         }
     }
+
+    /// Sake and WinMac both run WinMac's code; Sake is the fork, WinMac the upstream release.
+    var isWinMac: Bool { self != .vodka }
 }
 
 /// A WinMac checkout (release ZIP or git) that its own setup.sh has built.
@@ -19,6 +24,9 @@ struct WinMac {
     static let releaseAPI = "https://api.github.com/repos/sahib453/WinMac/releases/latest"
     static let saves = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/WinMac/Saves")
+
+    /// The upstream release install, apart from the Sake Engine fork in `~/WinMac`.
+    static let upstream = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("WinMac-Release")
 
     let root: URL
 
