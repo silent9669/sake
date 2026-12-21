@@ -74,6 +74,19 @@ impl Opt {
 
 /// What an option left at default is: the launcher's environment variable for it, or `controls.ini`'s value, as one
 /// of the option's choices where one matches. `None` when neither says.
+/// For the title's Settings screen (`crate::native_settings`): option `key`'s choice for this run (`None` at
+/// default), or `None` before the settings are read or for a key that is not an option.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn chosen(key: &str) -> Option<Pick> {
+    state().as_ref()?.opts.iter().find(|o| o.def.key == key).map(|o| o.wanted)
+}
+
+/// Which of option `def`'s choices its launcher value is, if the launcher says and a choice matches.
+pub(crate) fn launcher_choice(def: &options::Setting) -> Option<usize> {
+    let value = launcher_value(def)?;
+    def.choices.iter().position(|c| c.text.eq_ignore_ascii_case(&value))
+}
+
 fn launcher_value(def: &options::Setting) -> Option<String> {
     use options::Control as C;
     let env = |name: &str| std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
