@@ -30,6 +30,7 @@ fn entry(line: &str) -> Option<(&str, &str)> {
 /// The section a page's options are in.
 pub(super) fn section(page: Page) -> &'static str {
     match page {
+        Page::Graphics => "graphics",
         Page::Picture => "picture",
         Page::Controls => "controls",
         Page::DualSense => "dualsense",
@@ -154,9 +155,10 @@ pub(super) fn default_text() -> String {
 ; listed are reported in the log and ignored.
 ",
     );
-    for page in [Page::Picture, Page::Controls, Page::DualSense] {
+    for page in [Page::Graphics, Page::Picture, Page::Controls, Page::DualSense] {
         out.push('\n');
         match page {
+            Page::Graphics => out.push_str("; Graphics: the launcher's start-up options, used from its next start.\n"),
             Page::Picture => out.push_str("; Picture: the native Metal backend's options.\n"),
             Page::Controls => out.push_str("; Controls: the mouse.\n"),
             Page::DualSense => out.push_str("; Feedback for a native DualSense only.\n"),

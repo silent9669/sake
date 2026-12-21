@@ -79,6 +79,7 @@ fn launcher_value(def: &options::Setting) -> Option<String> {
     let env = |name: &str| std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
     let raw = match def.target {
         Target::DualSense(_) | Target::TestSpeaker | Target::StickSensitivity(_) | Target::StickCurve(_) => return None,
+        Target::Launch => env(&format!("SAKE_LAUNCH_{}", def.key.to_ascii_uppercase()))?,
         Target::Upscaler => env("WINMAC_FIDELITYFX_METALFX")?,
         Target::FrameGeneration => env("WINMAC_METALFX_FG")?,
         Target::FrameGenerationClean => env("WINMAC_METALFX_FG_CLEAN")?,
@@ -177,7 +178,7 @@ fn ours(target: Target, value: Option<f64>) {
     use winmac_gpu::live::{self, Live};
     let number = value.map(|v| v as u32);
     match target {
-        Target::TestSpeaker => {}
+        Target::TestSpeaker | Target::Launch => {}
         Target::Upscaler => UPSCALER.store(number.unwrap_or(AS_ENVIRONMENT), Ordering::Relaxed),
         Target::FrameGeneration => live::ask(Live::FrameGeneration, number),
         Target::FrameGenerationClean => live::ask(Live::FrameGenerationClean, number),
@@ -347,6 +348,7 @@ fn ours_status(target: Target) -> String {
         }
         Target::DualSense(_) => String::new(),
         Target::FrameCounter => String::new(),
+        Target::Launch => "The launcher uses it from its next start.".to_owned(),
     }
 }
 

@@ -41,6 +41,8 @@ pub enum Band {
     Title,
     /// The row the cursor is on.
     Selected,
+    /// The row the cursor is on, its band ending at a column (a list beside a pane).
+    SelectedTo(u16),
     /// A thin row with a line across.
     Rule,
     /// A bar graph across the row, oldest bar first, the newest against
@@ -191,9 +193,9 @@ struct Look {
 }
 
 impl Look {
-    /// The settings menu's, at a whole scale.
-    fn menu(scale: u32) -> Look {
-        Look { scale: scale as f32, margin: MARGIN, row: ROW_H, border: true }
+    /// The settings menu's.
+    fn menu(scale: f32) -> Look {
+        Look { scale, margin: MARGIN, row: ROW_H, border: true }
     }
 
     /// The corner panel's: closer set, with no line around it.
@@ -233,7 +235,7 @@ fn row_height(band: &Band, look: &Look) -> u32 {
         Band::Rule => RULE_H,
         Band::Bars(_) | Band::Head => 2 * look.row,
         Band::Meter { thick, .. } => u32::from(*thick) + 3,
-        Band::Plain | Band::Selected => look.row,
+        Band::Plain | Band::Selected | Band::SelectedTo(_) => look.row,
     }
 }
 
@@ -261,16 +263,14 @@ fn panel_scale_override() -> Option<u32> {
     })
 }
 
-/// The largest whole scale at which the menu's panel fits the output, from
-/// `WINMAC_PANEL_SCALE` (when set) or one for each 1080 rows of it; 0 if it
-/// does not fit at 1.
-fn scale(panel: &Panel, width: u32, height: u32) -> u32 {
-    let (w, h) = size(panel, &Look::menu(1));
-    let mut s = panel_scale_override().unwrap_or_else(|| (height / 1080).max(1));
-    while s > 0 && (w * s > width || h * s > height) {
-        s -= 1;
-    }
-    s
+/// The scale of the menu's panel: `WINMAC_PANEL_SCALE` when set, otherwise as large as fits in 82% of the output's
+/// width and height, in eighths so its edges fall the same from one drawing to the next; 0 if it does not fit at 1/2.
+fn scale(panel: &Panel, width: u32, height: u32) -> f32 {
+    let (w, h) = size(panel, &Look::menu(1.0));
+    let fit = (0.82 * width as f32 / w as f32).min(0.82 * height as f32 / h as f32);
+    let s = panel_scale_override().map_or(fit, |s| (s as f32).min(fit.max(0.5)));
+    let s = (s * 8.0).floor() / 8.0;
+    if s >= 0.5 { s } else { 0.0 }
 }
 
 /// A panel drawn: `width` x `height` pixels, RGB, rows top to bottom.
@@ -316,6 +316,9 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         match &row.band {
             Band::Title => fill(one, y0, width - one, y1, TITLE_BAND),
             Band::Selected => fill(px(look.margin / 2), y0, width - px(look.margin / 2), y1, SELECTED_BAND),
+            Band::SelectedTo(column) => {
+                fill(px(look.margin / 2), y0, px(look.margin + u32::from(*column) * CELL_W), y1, SELECTED_BAND)
+            }
             Band::Rule => {
                 let line = px(y + rh / 2);
                 fill(px(look.margin), line, width - px(look.margin), line + one, RULE);
@@ -594,7 +597,7 @@ pub(crate) mod mac {
             let look_of = |panel: &Panel| match place {
                 Place::Middle => {
                     let s = scale(panel, width, height);
-                    (s > 0).then(|| Look::menu(s))
+                    (s > 0.0).then(|| Look::menu(s))
                 }
                 Place::Corner | Place::Top => {
                     let look = Look::corner(corner_scale(height));

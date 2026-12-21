@@ -317,8 +317,8 @@ fn menu_signal() -> bool {
 /// The host actions held before filtering, including the View + Menu chord.
 fn menu_actions(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> u32 {
     use crate::settings as menu;
-    // Virtual keys: F10, the arrows, Enter, Escape, Tab, Page Up, Page Down.
-    const KEYS: [(u8, u32); 10] = [
+    // Virtual keys: F10, the arrows, Enter, Escape, Tab, Page Up, Page Down, Q and E.
+    const KEYS: [(u8, u32); 12] = [
         (0x79, menu::TOGGLE),
         (0x26, menu::UP),
         (0x28, menu::DOWN),
@@ -329,6 +329,8 @@ fn menu_actions(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> u32 {
         (0x09, menu::NEXT_PAGE),
         (0x21, menu::PREV_PAGE),
         (0x22, menu::NEXT_PAGE),
+        (0x51, menu::PREV_PAGE),
+        (0x45, menu::NEXT_PAGE),
     ];
     const BUTTONS: [(u32, u32); 8] = [
         (UP, menu::UP),

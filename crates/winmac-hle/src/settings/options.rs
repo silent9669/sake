@@ -48,6 +48,9 @@ pub enum Target {
     /// Options for the native Apple GameController route.
     DualSense(Feedback),
     TestSpeaker,
+    /// A launcher's start-up option (the Graphics page): kept in the file for the launcher to read at its next start
+    /// (`SAKE_LAUNCH_<KEY>` says what this run started with). Nothing changes while the title runs.
+    Launch,
 }
 
 /// Which physical thumbstick a response curve setting applies to.
@@ -110,6 +113,8 @@ pub enum When {
 /// The page of the menu and the section of the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
+    /// The launcher's start-up options.
+    Graphics,
     /// The native Metal backend's picture options.
     Picture,
     /// The mouse.
@@ -154,8 +159,50 @@ const STRENGTH: &[Choice] = &[
     c("6", 6.0), c("7", 7.0), c("8", 8.0), c("9", 9.0), c("10", 10.0),
 ];
 
+const PERCENT: &[Choice] = &[
+    c("30%", 0.3), c("50%", 0.5), c("60%", 0.6), c("75%", 0.75), c("90%", 0.9), c("100%", 1.0),
+    c("125%", 1.25), c("150%", 1.5),
+];
+const DENSITY: &[Choice] = &[
+    c("0%", 0.0), c("25%", 0.25), c("50%", 0.5), c("75%", 0.75), c("100%", 1.0), c("125%", 1.25), c("150%", 1.5),
+];
+
+const fn launch(key: &'static str, label: &'static str, about: &'static str, choices: &'static [Choice]) -> Setting {
+    Setting { key, page: Page::Graphics, label, about, target: Target::Launch, choices, when: When::NextLaunch }
+}
+
 /// Every option, in the file's and the menu's order.
 pub const SETTINGS: &[Setting] = &[
+    launch(
+        "output_size",
+        "Output resolution",
+        "The size the title draws its picture at before the window scales it. Smaller is faster.",
+        &[c("720p", 720.0), c("1080p", 1080.0), c("4k", 2160.0)],
+    ),
+    launch(
+        "render_quality",
+        "Render quality",
+        "How much of the output size is rendered before MetalFX upscales it: Quality 67%, Balanced 58%, Performance 50%.",
+        &[c("quality", 0.667), c("balanced", 0.58), c("performance", 0.5)],
+    ),
+    launch(
+        "ray_tracing",
+        "Ray-traced lighting",
+        "Lamps and headlamps that light and shadow the scene, as hardware ray queries. The largest GPU cost; off uses an even fill light.",
+        SWITCH,
+    ),
+    launch("metal_api", "Metal version", "Metal 4 encodes the title's commands with the newer API (macOS 26 or newer).",
+           &[c("metal3", 3.0), c("metal4", 4.0)]),
+    launch("draw_distance", "Draw distance", "How far away objects and grass keep their detail. Shorter is faster when the GPU is busy.", PERCENT),
+    launch("crowd_density", "Pedestrian density", "Fewer pedestrians take load off the CPU and GPU in busy areas.", DENSITY),
+    launch("traffic_density", "Traffic density", "Fewer vehicles take load off the CPU and GPU in busy areas.", DENSITY),
+    launch(
+        "prepare_pipelines",
+        "Build pipelines before play",
+        "Builds every Metal pipeline once before play (about 5 minutes per version and setting), for far fewer stutters later.",
+        SWITCH,
+    ),
+    launch("scenery_fix", "Scenery fix", "Waits for the title's culling, so scenery does not pop in. Costs some frame rate.", SWITCH),
     Setting {
         key: "upscaler",
         page: Page::Picture,

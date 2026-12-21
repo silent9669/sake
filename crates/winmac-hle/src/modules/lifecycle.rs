@@ -248,11 +248,22 @@ fn fit_with_limit(area: &RECT, width: i32, height: i32, limit: Option<(i32, i32)
     fit_into(&bounded, width, height)
 }
 
+/// `WINMAC_WINDOW_FILL=1`: a window smaller than the work area grows to fill it too, keeping its proportions (a
+/// launcher's choice: a 1280x720 output in a window as large as the screen allows).
+fn window_fill() -> bool {
+    static FILL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FILL.get_or_init(|| std::env::var("WINMAC_WINDOW_FILL").as_deref() == Ok("1"))
+}
+
 /// `width` x `height` scaled down to fit `area`, or unchanged if it fits
-/// (or is `CW_USEDEFAULT`).
+/// (or is `CW_USEDEFAULT`); scaled up to fill it with [`window_fill`].
 fn fit_into(area: &RECT, width: i32, height: i32) -> (i32, i32) {
+    fit_area(area, width, height, window_fill())
+}
+
+fn fit_area(area: &RECT, width: i32, height: i32, fill: bool) -> (i32, i32) {
     let (aw, ah) = (area.right - area.left, area.bottom - area.top);
-    if width <= 0 || height <= 0 || aw <= 0 || ah <= 0 || (width <= aw && height <= ah) {
+    if width <= 0 || height <= 0 || aw <= 0 || ah <= 0 || (!fill && width <= aw && height <= ah) {
         return (width, height);
     }
     let scale = f64::min(
@@ -780,6 +791,14 @@ mod tests {
             fit_into(&area, wm::CW_USEDEFAULT, 0),
             (wm::CW_USEDEFAULT, 0)
         );
+    }
+
+    #[test]
+    fn filling_grows_small_windows_to_the_screen() {
+        let area = RECT { left: 0, top: 0, right: 1728, bottom: 1085 };
+        assert_eq!(fit_area(&area, 1280, 720, true), (1728, 972));
+        assert_eq!(fit_area(&area, 1280, 720, false), (1280, 720));
+        assert_eq!(fit_area(&area, 3840, 2160, true), (1728, 972));
     }
 
     #[test]
