@@ -64,6 +64,7 @@ pub const ROWS: &[Row] = &[
     row("upscaler", Group::Upscaling, Some("MetalFX Upscaler")),
     row("frame_generation", Group::Upscaling, Some("Frame Generation")),
     row("frame_generation_cleanup", Group::Upscaling, Some("Frame Generation Clean-Up")),
+    row("texture_detail", Group::Quality, Some("Texture Detail")),
     row("ray_tracing", Group::Quality, Some("Ray-Traced Lighting")),
     row("metal_api", Group::Quality, Some("Metal Version")),
     row("draw_distance", Group::Quality, Some("Draw Distance")),
@@ -86,6 +87,7 @@ fn shown(text: &str) -> String {
         "on" => "On".into(),
         "off" => "Off".into(),
         "4k" => "4K".into(),
+        "1440p" => "1440p (2K)".into(),
         "metal3" => "Metal 3".into(),
         "metal4" => "Metal 4".into(),
         "metalfx" => "MetalFX".into(),
@@ -170,7 +172,8 @@ fn for_each_text(rows: &[Info], mut f: impl FnMut(u32, &str) -> Result<(), &'sta
     }
     for (row, info) in ROWS.iter().zip(rows) {
         let label = row.label(info);
-        f(info.label_key, label)?;
+        // Said in the row itself: a value that changes nothing on screen looks broken otherwise.
+        f(info.label_key, &if restarts(info) { format!("{label} (Next Start)") } else { label.to_owned() })?;
         let when = if restarts(info) { "Applies the next time the game starts." } else { "Applies at once." };
         f(info.description_key, &format!("{} {when}", info.setting.about))?;
         for (index, value) in info.values.iter().enumerate() {

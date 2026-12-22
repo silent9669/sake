@@ -176,14 +176,20 @@ pub const SETTINGS: &[Setting] = &[
     launch(
         "output_size",
         "Output resolution",
-        "The size the title draws its picture at before the window scales it. Smaller is faster.",
-        &[c("720p", 720.0), c("1080p", 1080.0), c("4k", 2160.0)],
+        "The size of the finished picture before the window scales it. 1440p and 4K use the Series X profile, which is far heavier.",
+        &[c("720p", 720.0), c("936p", 936.0), c("1080p", 1080.0), c("1440p", 1440.0), c("4k", 2160.0)],
     ),
     launch(
         "render_quality",
         "Render quality",
         "How much of the output size is rendered before MetalFX upscales it: Quality 67%, Balanced 58%, Performance 50%.",
-        &[c("quality", 0.667), c("balanced", 0.58), c("performance", 0.5)],
+        &[c("performance", 0.5), c("balanced", 0.58), c("quality", 0.667)],
+    ),
+    launch(
+        "texture_detail",
+        "Texture detail",
+        "How fine the textures on roads, walls and clothes are read. High and Ultra are sharper, most of all on slanted ground; Ultra can shimmer in motion.",
+        &[c("standard", 0.0), c("high", 0.5), c("ultra", 1.0)],
     ),
     launch(
         "ray_tracing",

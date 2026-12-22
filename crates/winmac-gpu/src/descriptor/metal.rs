@@ -4382,10 +4382,31 @@ pub(crate) fn quantize_lod_bias_s4_6(bits: u32) -> u32 {
     if q == 0.0 { 0 } else { q.to_bits() }
 }
 
+/// `WINMAC_TEXTURE_DETAIL=<levels>`: the title picks mip levels for its render size, so an upscaled picture shows
+/// textures blurrier than its output could. Anisotropic samplers (what surfaces are drawn with; shadows, look-ups and
+/// screen passes use others) read that many levels finer, with 16 samples so slanted ground stays sharp and still.
+fn finer_surface(words: &mut SamplerKey, levels: f32) {
+    let plain_anisotropic = words[0] & 0x40 != 0 && words[0] >> 7 & 3 == 0;
+    if levels > 0.0 && plain_anisotropic {
+        words[4] = (f32::from_bits(words[4]) - levels).to_bits();
+        words[5] = 16;
+    }
+}
+
 /// LOD bias is per heap entry when software bias is active, or baked into the
 /// native Metal sampler (`MTLSamplerDescriptor.lodBias`) when `native_lod_bias()`
 /// is enabled (with `metadata = 0` so shaders never double-bias).
 fn sampler_entry(mut words: SamplerKey) -> Entry {
+    static DETAIL: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    let detail = *DETAIL.get_or_init(|| {
+        let asked = std::env::var("WINMAC_TEXTURE_DETAIL").ok().and_then(|v| v.trim().parse::<f32>().ok());
+        let levels = asked.filter(|v| (0.0..=2.0).contains(v)).unwrap_or(0.0);
+        if levels > 0.0 {
+            tracing::info!(levels, "WINMAC_TEXTURE_DETAIL: surface textures filtered 16x, from finer mip levels");
+        }
+        levels
+    });
+    finer_surface(&mut words, detail);
     let native = crate::metal::metal().is_some_and(|m| m.native_lod_bias());
     let bias = if native {
         words[4] = quantize_lod_bias_s4_6(words[4]);
@@ -4593,6 +4614,19 @@ mod tests {
         assert_eq!((std_pt.reduction, std_pt.mip), (0, 1));
     }
 
+    #[test]
+    fn texture_detail_changes_only_plain_anisotropic_samplers() {
+        let sampler = |filter: u32| [filter, 1, 1, 1, 0.25f32.to_bits(), 4, 0, 0, 0, 0, 0, 0, 13.0f32.to_bits()];
+        let mut surface = sampler(0x55);
+        super::finer_surface(&mut surface, 0.5);
+        assert_eq!((f32::from_bits(surface[4]), surface[5]), (-0.25, 16));
+        // Linear, comparison and minimum samplers, and the switch off.
+        for (filter, levels) in [(0x15, 0.5), (0xd5, 0.5), (0x155, 0.5), (0x55, 0.0)] {
+            let mut other = sampler(filter);
+            super::finer_surface(&mut other, levels);
+            assert_eq!(other, sampler(filter), "{filter:#x}");
+        }
+    }
     #[test]
     fn sampler_lod_bias_quantizes_s4_6_and_passes_through() {
         assert_eq!(super::quantize_lod_bias_s4_6(0.0f32.to_bits()), 0);

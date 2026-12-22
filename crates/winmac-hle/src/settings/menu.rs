@@ -529,7 +529,8 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         Err(e) => format!("not written to {} ({e})", s.path.display()),
     };
     super::ours(def.target, to.map(|i| def.choices[i].value));
-    println!("settings       menu: {} {} -> {}, at once; {saved}", def.key, was, s.opts[o].text(to));
+    let when = if def.when == When::Now { "at once" } else { "on the next start" };
+    println!("settings       menu: {} {} -> {}, {when}; {saved}", def.key, was, s.opts[o].text(to));
 }
 
 /// Words of `text` in lines of at most `width` characters.
@@ -830,7 +831,7 @@ mod page_tests {
         for _ in 0..8 {
             act_on(&mut s, RIGHT);
         }
-        assert_eq!(s.opts[first].wanted, Some(2));
+        assert_eq!(s.opts[first].wanted, Some(4));
         assert_eq!(s.menu.page, 0);
         show(&s);
         let saved = std::fs::read_to_string(&path).unwrap();
