@@ -15,6 +15,22 @@ enum Engine: String, CaseIterable, Identifiable {
         }
     }
 
+    var symbol: String {
+        switch self {
+        case .sake: return "bolt.horizontal.circle"
+        case .winmac: return "shippingbox"
+        case .vodka: return "square.stack.3d.up"
+        }
+    }
+
+    var about: String {
+        switch self {
+        case .sake: return "Sake's own engine, built on WinMac, with crash fixes, an in-game Graphics tab and speed options."
+        case .winmac: return "The original WinMac release, updated on its own."
+        case .vodka: return "The older D3DMetal runtime, with FSR 4 and more texture options."
+        }
+    }
+
     /// Sake and WinMac both run WinMac's code; Sake is the fork, WinMac the upstream release.
     var isWinMac: Bool { self != .vodka }
 }
@@ -46,10 +62,14 @@ struct WinMac {
     var installed: Bool { FileManager.default.isExecutableFile(atPath: launcher.path) }
     var ready: Bool { installed && built.allSatisfy { FileManager.default.fileExists(atPath: $0.path) } }
 
+    /// Sake's engine names the WinMac release inside it too: a new one needs its pipelines built again.
     var version: String? {
         guard let text = try? String(contentsOf: root.appendingPathComponent("Cargo.toml"), encoding: .utf8),
-              let line = text.split(separator: "\n").first(where: { $0.hasPrefix("version = \"") }) else { return nil }
-        return line.split(separator: "\"").dropFirst().first.map(String.init)
+              let line = text.split(separator: "\n").first(where: { $0.hasPrefix("version = \"") }),
+              let release = line.split(separator: "\"").dropFirst().first else { return nil }
+        guard let own = try? String(contentsOf: root.appendingPathComponent("sake-engine-version.txt"), encoding: .utf8)
+        else { return String(release) }
+        return "\(own.trimmingCharacters(in: .whitespacesAndNewlines)) (WinMac \(release))"
     }
 
     static func settingsFile(title: String) -> URL {
@@ -214,6 +234,10 @@ struct WinMac {
         Edit(file: "crates/winmac-gpu/src/metal/mod.rs", marker: "        frame_rate_line(now);\n",
              anchor: "        p.frames += 1;\n        p.cpu_ns += args.cpu_ns;\n",
              replacement: "        p.frames += 1;\n        frame_rate_line(now);\n        p.cpu_ns += args.cpu_ns;\n"),
+        // A block whose guard ended while a Metal buffer was made over it was left read-only: a crash (0.1.13, 0.1.15).
+        Edit(file: "crates/winmac-gpu/src/metal/memory.rs", marker: "let _open = crate::watch::writing(at, len);",
+             anchor: "    let end = at.saturating_add(len);\n    let mut changed = Vec::new();\n    let mut here = at;\n",
+             replacement: "    let _open = crate::watch::writing(at, len);\n    let end = at.saturating_add(len);\n    let mut changed = Vec::new();\n    let mut here = at;\n"),
     ]
 
     private var exitGameFile: URL { root.appendingPathComponent("crates/winmac-hle/src/modules/exit_game.rs") }

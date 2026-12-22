@@ -27,6 +27,9 @@ struct SessionSettings: Codable, Equatable {
     var prewarm: Bool
     /// The game's own options the tuner changes (settings.ini); "default" values are left out.
     var gameOptions: [String: String]? = nil
+    var directDispatch: Bool? = nil
+    /// Engine switches the tuner leaves alone.
+    var extras: String? = nil
 }
 
 enum Bottleneck: String, Codable {
@@ -87,14 +90,18 @@ struct SessionReport: Codable, Identifiable, Hashable {
     let crashed: Bool
     var samples: [SessionSample]
     var settings: SessionSettings?
+    /// The GPU's clock (share of its fastest) and power in the world, averaged.
+    var gpuClock: Double? = nil
+    var gpuWatts: Double? = nil
 
-    static func == (a: SessionReport, b: SessionReport) -> Bool { a.id == b.id && a.settings == b.settings }
+    static func == (a: SessionReport, b: SessionReport) -> Bool { a.id == b.id && a.settings == b.settings && a.gpuWatts == b.gpuWatts }
     func hash(into h: inout Hasher) { h.combine(id) }
 
     /// Frames the game rendered: generated frames do not count toward the goal.
     var realFPS: Double { frameGeneration ? renderFPS : fps }
     /// Played on WinMac (its play logs are named so); sessions only compare within one engine.
-    var winmac: Bool { id.hasPrefix("play-winmac-") }
+    var winmac: Bool { id.hasPrefix("play-winmac-") || id.hasPrefix("play-sake-") }
+    var engineLabel: String { id.hasPrefix("play-sake-") ? "Sake" : winmac ? "WinMac" : "VODKA" }
     var frameMs: Double { realFPS > 0 ? 1000 / realFPS : 0 }
 
     func bottleneck(goal: Int) -> Bottleneck {
@@ -212,7 +219,8 @@ enum SessionAnalyzer {
                 metal4 = line.contains("D3DM_MTL4=1")
             } else if line.contains("Caused GPU Hang Error") {
                 hang = true
-            } else if line.contains("upload_file_minidump") || line.hasPrefix("wine: signal ") {
+            } else if line.contains("upload_file_minidump") || line.hasPrefix("wine: signal ")
+                        || line.contains(": unhandled exception 0x") {
                 crashed = true
             }
         }
@@ -289,6 +297,13 @@ final class SessionStore: ObservableObject {
         }
     }
 
+    func record(_ report: SessionReport, gpuClock: Double, gpuWatts: Double) {
+        guard let i = reports.firstIndex(where: { $0.id == report.id }) else { return }
+        reports[i].gpuClock = gpuClock
+        reports[i].gpuWatts = gpuWatts
+        save()
+    }
+
     func remove(_ report: SessionReport) {
         reports.removeAll { $0.id == report.id }
         save()
@@ -304,7 +319,7 @@ final class SessionStore: ObservableObject {
 /// One change toward the frame-rate goal, ordered from least to most visible.
 enum TuneStep: String, CaseIterable, Codable, Identifiable {
     case safeGraphics, prewarm, postFX, scaleBalanced, distance75, rayTracingOff, submitAhead, scalePerformance, distance50
-    case shadowsLow, grassHalf
+    case shadowsLow, grassHalf, directDispatch
 
     /// The game options each step writes to settings.ini.
     static let shadowKeys = ["directional_shadow_quality", "local_shadow_quality", "shadow_grass_shadows", "shadow_soft_shadows"]
@@ -332,6 +347,7 @@ enum TuneStep: String, CaseIterable, Codable, Identifiable {
         case .distance50: return "Draw distance and density 50%"
         case .shadowsLow: return "Shadows low"
         case .grassHalf: return "Grass detail 50%"
+        case .directDispatch: return "Direct GPU dispatch"
         }
     }
 
@@ -346,14 +362,17 @@ enum TuneStep: String, CaseIterable, Codable, Identifiable {
         case .submitAhead: return "forward.end"
         case .shadowsLow: return "shadow"
         case .grassHalf: return "leaf"
+        case .directDispatch: return "arrow.right.to.line"
         }
     }
 
-    static func ladder(for bottleneck: Bottleneck) -> [TuneStep] {
+    static func ladder(for bottleneck: Bottleneck, winmac: Bool) -> [TuneStep] {
         switch bottleneck {
         case .gpuHang: return [.safeGraphics]
         case .shaders: return [.prewarm]
-        // Never ray tracing off: the game then skips its lighting passes and the picture goes dark.
+        // On WinMac ray tracing off swaps in an even fill light, the last resort.
+        case .gpu where winmac: return [.postFX, .distance50, .directDispatch, .scalePerformance, .rayTracingOff]
+        // Never ray tracing off on VODKA: the game then skips its lighting passes and the picture goes dark.
         // Most of a frame here is geometry (shadows, grass, distance), not pixels.
         case .gpu: return [.postFX, .shadowsLow, .grassHalf, .distance75, .scaleBalanced, .distance50, .scalePerformance]
         case .submission: return [.distance75, .submitAhead, .distance50]
@@ -363,9 +382,8 @@ enum TuneStep: String, CaseIterable, Codable, Identifiable {
 
     @MainActor
     func isApplied(_ m: LauncherModel) -> Bool {
-        func factor(_ raw: String) -> Double { Double(raw) ?? 1 }
         let scale = m.renderScale.factor(for: m.output)
-        let detail = [m.drawScale.rawValue, m.crowdDensity.rawValue, m.trafficDensity.rawValue].map(factor).max() ?? 1
+        let detail = m.settingsSnapshot.detail
         switch self {
         case .safeGraphics: return m.graphicsAPI == .metal3 && m.frameGeneration == .off
         case .prewarm: return m.prewarm
@@ -374,6 +392,7 @@ enum TuneStep: String, CaseIterable, Codable, Identifiable {
         case .distance75: return detail <= 0.75
         case .rayTracingOff: return !m.rayTracing
         case .submitAhead: return m.submitAhead
+        case .directDispatch: return m.directDispatch
         case .scalePerformance: return scale <= 0.501
         case .distance50: return detail <= 0.5
         case .shadowsLow, .grassHalf:
@@ -393,14 +412,16 @@ enum TuneStep: String, CaseIterable, Codable, Identifiable {
         case .scalePerformance: m.setOption(\.renderScale, .performance)
         case .rayTracingOff: m.setOption(\.rayTracing, false)
         case .submitAhead: m.setOption(\.submitAhead, true)
+        case .directDispatch: m.setOption(\.directDispatch, true)
         case .shadowsLow, .grassHalf:
             for (key, value) in gameValues { m.gameOptions.set(key, to: value) }
         case .distance75, .distance50:
             let draw: DrawScaleOption = self == .distance75 ? .p75 : .p50
             let density: DensityOption = self == .distance75 ? .p75 : .p50
-            if (Double(m.drawScale.rawValue) ?? 1) > (Double(draw.rawValue) ?? 1) { m.setOption(\.drawScale, draw) }
-            if (Double(m.crowdDensity.rawValue) ?? 1) > (Double(density.rawValue) ?? 1) { m.setOption(\.crowdDensity, density) }
-            if (Double(m.trafficDensity.rawValue) ?? 1) > (Double(density.rawValue) ?? 1) { m.setOption(\.trafficDensity, density) }
+            let now = m.settingsSnapshot
+            if (Double(now.drawScale) ?? 1) > (Double(draw.rawValue) ?? 1) { m.setOption(\.drawScale, draw) }
+            if (Double(now.crowdDensity) ?? 1) > (Double(density.rawValue) ?? 1) { m.setOption(\.crowdDensity, density) }
+            if (Double(now.trafficDensity) ?? 1) > (Double(density.rawValue) ?? 1) { m.setOption(\.trafficDensity, density) }
         }
     }
 }
@@ -421,7 +442,8 @@ extension SessionSettings {
     /// The settings that change what a session measures; the preset name and frame cap do not.
     var measured: [String] {
         [output, String(rayTracing), textureDetail, frameGeneration, graphicsAPI, String(asyncCompute), String(submitAhead),
-         String(scale), String(detail), String(reducedPostFX), gameOptionsKey]
+         String(scale), String(detail), String(reducedPostFX), gameOptionsKey,
+         String(directDispatch ?? false), extras ?? ""]
     }
 
     var gameOptionsKey: String {
@@ -441,75 +463,105 @@ extension SessionSettings {
             where (Double(s[keyPath: path]) ?? 1) > Double(target)! { s[keyPath: path] = target }
         case .postFX: s.reducedPostFX = true
         case .submitAhead: s.submitAhead = true
+        case .rayTracingOff: s.rayTracing = false
+        case .directDispatch: s.directDispatch = true
         case .shadowsLow, .grassHalf: s.gameOptions = (s.gameOptions ?? [:]).merging(step.gameValues) { $1 }
-        case .safeGraphics, .prewarm, .rayTracingOff: break
+        case .safeGraphics, .prewarm: break
         }
         return s
     }
 }
 
-/// What one change does to frame rate on this Mac. Starts from typical values and switches to this Mac's own
-/// result once two sessions differ in that setting alone.
+/// What each setting does to a frame's time on this Mac: a line fitted through every comparable session at once
+/// (ridge regression on the logarithm of frame time). It starts from typical values and moves toward this Mac's own as
+/// sessions add up, so sessions that differ in several settings count too, and one odd run cannot swing it.
 struct TuneModel {
-    /// Share of a GPU-limited frame that grows with the number of rendered pixels. An M3 Pro measured about 0.15
-    /// (19.7 FPS at 1280x720, 19.8 at 960x540): the frame is mostly geometry, so start low.
-    var pixelShare = 0.3
-    /// Frame-rate gain for each 25% less draw distance and density.
-    var detailGain = 1.06
-    var postFXGain = 1.03
-    var shadowGain = 1.05
-    var grassGain = 1.04
-    var learned: [String] = []
-
-    init(from reports: [SessionReport]) {
-        // Capped sessions hide what the GPU could do, ray tracing off skips the game's lighting, crashes end early.
-        let usable = reports.filter {
-            guard let s = $0.settings else { return false }
-            return s.rayTracing && !$0.crashed && !$0.gpuHang && $0.gameplaySeconds >= 120
-                && $0.realFPS < Double(s.frameCap) * 0.95
-        }
-        var shares: [Double] = [], details: [Double] = [], posts: [Double] = [], shadows: [Double] = [], grass: [Double] = []
-        for (i, a) in usable.enumerated() {
-            for b in usable.dropFirst(i + 1) {
-                guard let sa = a.settings, let sb = b.settings else { continue }
-                let differ = zip(sa.measured, sb.measured).enumerated().filter { $0.element.0 != $0.element.1 }.map(\.offset)
-                let q = b.realFPS / a.realFPS
-                switch differ {
-                case [7]: shares.append((1 / q - 1) / (pow(sb.scale / sa.scale, 2) - 1))
-                case [8]: details.append(pow(q, 0.25 / (sa.detail - sb.detail)))
-                case [9]: posts.append(sb.reducedPostFX ? q : 1 / q)
-                case [10]:
-                    let a = sa.gameOptions ?? [:], b = sb.gameOptions ?? [:]
-                    let keys = Set(a.keys).union(b.keys).filter { (a[$0] ?? "default") != (b[$0] ?? "default") }
-                    let lowered = keys.allSatisfy { (b[$0] ?? "default") != "default" }
-                    if keys.isSubset(of: TuneStep.shadowKeys) { shadows.append(lowered ? q : 1 / q) }
-                    if keys == ["grass_lod"] { grass.append(lowered ? q : 1 / q) }
-                default: break
-                }
-            }
-        }
-        func mean(_ v: [Double]) -> Double { v.reduce(0, +) / Double(v.count) }
-        if !shares.isEmpty { pixelShare = min(max(mean(shares), 0.1), 0.95); learned.append("render scale") }
-        if !details.isEmpty { detailGain = min(max(mean(details), 1), 1.3); learned.append("draw distance") }
-        if !posts.isEmpty { postFXGain = min(max(mean(posts), 1), 1.2); learned.append("post-processing") }
-        if !shadows.isEmpty { shadowGain = min(max(mean(shadows), 1), 1.4); learned.append("shadows") }
-        if !grass.isEmpty { grassGain = min(max(mean(grass), 1), 1.3); learned.append("grass") }
+    /// Pixels, draw distance, crowds and traffic, post-processing, ray tracing, bounded dispatches, shadows, grass.
+    private static func features(_ s: SessionSettings) -> [Double] {
+        let value = { (raw: String) in Double(raw) ?? 1 }
+        let size = Double((OutputSize(rawValue: s.output) ?? .p1080).size.width) / 1920
+        return [pow(s.scale * size, 2), value(s.drawScale), (value(s.crowdDensity) + value(s.trafficDensity)) / 2,
+                s.reducedPostFX ? 0 : 1, s.rayTracing ? 1 : 0, s.directDispatch == true ? 0 : 1,
+                s.gameOptions?["grass_lod"] == "0.5" ? 0 : 1,
+                TuneStep.shadowKeys.contains { s.gameOptions?[$0] == "low" } ? 0 : 1]
     }
 
-    /// Expected frame-rate ratio from `step` on top of `s`.
-    func gain(_ step: TuneStep, on s: SessionSettings, gpuLimited: Bool) -> Double {
-        let after = s.applying(step)
-        switch step {
-        case .scaleBalanced, .scalePerformance:
-            let share = gpuLimited ? pixelShare : pixelShare * 0.4
-            return 1 / (1 - share + share * pow(after.scale / s.scale, 2))
-        case .distance75, .distance50: return pow(detailGain, (s.detail - after.detail) / 0.25)
-        case .postFX: return after.reducedPostFX != s.reducedPostFX ? postFXGain : 1
-        case .submitAhead: return after.submitAhead != s.submitAhead && !gpuLimited ? 1.03 : 1
-        case .shadowsLow: return after.gameOptionsKey != s.gameOptionsKey ? shadowGain : 1
-        case .grassHalf: return after.gameOptionsKey != s.gameOptionsKey ? grassGain : 1
-        case .safeGraphics, .prewarm, .rayTracingOff: return 1
+    /// Starting guesses. An M3 Pro measured no cost for 2.25 times the pixels and nearly none for draw distance; what
+    /// ray tracing costs on WinMac's engines is not measured yet.
+    private static let typical = [0.05, 0.08, 0.04, 0.01, 0.22, 0.04, 0.04, 0.05]
+
+    private(set) var effect = Self.typical
+    private(set) var sessions = 0
+    /// Which settings this Mac's sessions have tried both ways; the others still use typical values.
+    private(set) var measured = [Bool](repeating: false, count: Self.typical.count)
+
+    init(from reports: [SessionReport], winmac: Bool) {
+        // Capped sessions hide what the GPU could do, crashes end early, VODKA without ray tracing skips its lighting.
+        let usable = reports.filter {
+            guard $0.winmac == winmac, let s = $0.settings else { return false }
+            return (winmac || s.rayTracing) && !$0.crashed && !$0.gpuHang && $0.gameplaySeconds >= 120
+                && $0.realFPS < Double(s.frameCap) * 0.95
         }
+        sessions = usable.count
+        guard usable.count > 1 else { return }
+        let tried = usable.map { Self.features($0.settings!) }
+        measured = tried[0].indices.map { i in Set(tried.map { ($0[i] * 100).rounded() }).count > 1 }
+        let n = Self.typical.count
+        // Identical runs differ by about 7%; an effect is within about 0.1 of its typical value.
+        let prior = pow(0.07 / 0.1, 2)
+        var a = [[Double]](repeating: [Double](repeating: 0, count: n + 2), count: n + 1)
+        for i in 0..<n { a[i][i] = prior; a[i][n + 1] = prior * Self.typical[i] }
+        for r in usable {
+            let x = Self.features(r.settings!) + [1], y = log(1 / r.realFPS)
+            let weight = min(Double(r.gameplaySeconds) / 600, 1)
+            for i in 0...n {
+                for j in 0...n { a[i][j] += weight * x[i] * x[j] }
+                a[i][n + 1] += weight * x[i] * y
+            }
+        }
+        for i in 0...n {
+            let p = (i...n).max { abs(a[$0][i]) < abs(a[$1][i]) }!
+            a.swapAt(i, p)
+            for j in 0...n where j != i {
+                let f = a[j][i] / a[i][i]
+                for k in i...(n + 1) { a[j][k] -= f * a[i][k] }
+            }
+        }
+        // No setting that draws more is taken to be faster: that is noise.
+        effect = (0..<n).map { max(a[$0][n + 1] / a[$0][$0], 0) }
+    }
+
+    /// `Sake --check-tuner`: sessions made with a known cost of ray tracing give that cost back, and pixels none.
+    static func check() {
+        func session(_ i: Int, scale: String, rays: Bool, fps: Double) -> SessionReport {
+            let s = SessionSettings(preset: "", output: "1080p", renderScale: scale, frameCap: 60, rayTracing: rays, reducedPostFX: true,
+                                    textureDetail: "", drawScale: "0.5", crowdDensity: "0.5", trafficDensity: "0.5",
+                                    frameGeneration: "off", graphicsAPI: "", asyncCompute: true, submitAhead: false, prewarm: true)
+            return SessionReport(id: "play-winmac-\(i)", date: .now, minutes: 10, gameplaySeconds: 600, fps: fps, renderFPS: fps, low: 0,
+                                 gpuBusyMs: 0, submitWaitMs: 0, draws: 0, stutters: 0, shaderStalls: 0, worstHitchMs: 0,
+                                 minHeadroomMB: nil, frameGeneration: false, metal4: nil, gpuHang: false, crashed: false,
+                                 samples: [], settings: s)
+        }
+        let runs = (0..<12).map { i in
+            session(i, scale: i % 2 == 0 ? "0.58" : "0.5", rays: i % 4 < 2, fps: i % 4 < 2 ? 20 : 30)
+        }
+        let model = TuneModel(from: runs, winmac: true)
+        let rays = model.gain(runs[0].settings!, runs[2].settings!), pixels = model.gain(runs[0].settings!, runs[1].settings!)
+        precondition(abs(rays - 1.5) < 0.05, "ray tracing \(rays)")
+        precondition(abs(pixels - 1) < 0.02, "pixels \(pixels)")
+        precondition(model.knows(runs[0].settings!, runs[2].settings!))
+        precondition(TuneModel(from: runs, winmac: false).sessions == 0)
+    }
+
+    /// Whether every setting that differs between `a` and `b` was tried both ways here.
+    func knows(_ a: SessionSettings, _ b: SessionSettings) -> Bool {
+        zip(measured, zip(Self.features(a), Self.features(b))).allSatisfy { $0 || $1.0 == $1.1 }
+    }
+
+    /// Expected frame-rate ratio from settings `a` to `b`.
+    func gain(_ a: SessionSettings, _ b: SessionSettings, gpuLimited: Bool = true) -> Double {
+        let change = zip(effect, zip(Self.features(a), Self.features(b))).map { $0 * ($1.0 - $1.1) }.reduce(0, +)
+        return exp(gpuLimited ? change : change * 0.4)
     }
 }
 

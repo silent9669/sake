@@ -5,22 +5,22 @@ A native macOS launcher for Apple silicon that runs the game on [WinMac](https:/
 Sake sets up the engine, launches your game, reads every play session's log and tunes the settings toward
 the frame rate you want.
 
-![Play](docs/play.png)
+![Settings](docs/settings.png)
 
 ## Install
 
-1. Download `Sake-0.9.2.dmg` from [Releases](https://github.com/silent9669/sake/releases/latest) and drag
+1. Download `Sake-0.10.0.dmg` from [Releases](https://github.com/silent9669/sake/releases/latest) and drag
    **Sake** to **Applications**. A zip is attached too.
 2. First launch only: open Sake, click **Done** when macOS says it cannot verify the app, then go to
    **System Settings → Privacy & Security → Open Anyway**.
 3. Download Apple's [Game Porting Toolkit](https://developer.apple.com/games/game-porting-toolkit/) `.dmg`
    (4.0 beta 3 or newer, free Apple account) and leave it unopened in **Downloads**.
-4. In **Setup**, click **Install WinMac**. Sake downloads the latest release, checks it against GitHub's
+4. In **Setup**, choose **WinMac**, then click **Install WinMac**. Sake downloads the latest release, checks it against GitHub's
    SHA-256 and builds it with WinMac's own `setup.sh`: about an hour and 15 GB the first time.
 5. Choose your own unpacked game folder, then **Play**. The first start builds every Metal pipeline (about
    5 minutes) so they don't compile mid-drive.
 
-For VODKA instead, pick it as **Engine** in Setup, click **Fetch Dependencies**, then **Run Auto Setup**.
+For VODKA instead, choose it in Setup, click **Fetch Dependencies**, then **Run Auto Setup**.
 
 Game files are not included. Sake never downloads them.
 
@@ -44,22 +44,29 @@ Game files are not included. Sake never downloads them.
 - **The game window fills the screen** at any output size.
 - **The game's name and icon:** the window is titled with the game's own name, and the Dock shows its short name
   and logo instead of "wine".
-- **Live Liquid Glass overlay:** Details shows FPS shown and rendered, frame time, 1% low, longest frame, GPU time
-  against the frame budget, upload and present time, memory, heat, session time and stutters. Compact shows the
-  FPS, its health and the 1% low.
+- **Live Liquid Glass overlay:** Details shows FPS shown and rendered, 1% low, longest frame, stutters, GPU time against
+  the frame budget, GPU clock and power, memory, heat and session time. Compact shows the FPS, the 1% low and frame
+  generation. ⌘O cycles Details, Compact and Hide.
 - Presets use WinMac's measured defaults: Metal 4 and 2× MetalFX frame generation. The frame-rate goal counts
   the frames you see, so a doubled 37 FPS meets a 30 FPS goal.
 - Sessions, tuning and Game Settings (WinMac's `settings.ini`, the same file its F10 menu writes) work as with VODKA.
 
-**Play**
-- One Play button, a frame-rate goal (20, 30, 40 or 60 FPS) and the controls that matter most:
-  render scale, upscaler, ray tracing and the FPS overlay.
+**Sake engine**
+- Sake's own build of WinMac (GPL-3.0) in `~/Sake/Engine`, with crash fixes and a Graphics tab in the game's Settings.
+  **Get WinMac Update** in Setup merges the newest WinMac release under Sake's changes; one that clashes or does not
+  build leaves the engine as it was. The engine is not part of this download: without it, use WinMac.
+
+**Home**
+- The splash picture from your own game folder fills the window and moves to another scene every five seconds. Your own
+  pictures join it (Setup → **Splash Pictures**). It holds still while you play.
+- Play, the preset, the frame-rate limit, ray tracing and the overlay are one click away.
 - Presets: **For This Mac**, Balanced, Max FPS, Fast Launch, FSR 4 and Custom.
-- **For This Mac** reads your chip, GPU cores and memory. Smaller GPUs, such as an M3 Pro, get a Balanced render
-  scale and 75% draw distance. Every tier keeps ray tracing on (with it off the game skips its lighting and the
-  picture goes dark), Metal 3, frame generation off and full shader prewarm, the most stable combination.
-- A Liquid Glass FPS overlay over the game. **⌘O** cycles Details, Compact and Hide.
-- The game shows its own icon in the Dock, made from the logo in your game folder, instead of Wine's.
+
+**Settings**
+- Performance, Picture, Display, Controls and Advanced. Each setting explains what it does, what it can do for speed
+  and stutters, and what it can take from the picture. Once your sessions tried a setting both ways, it shows the gain
+  on your Mac.
+- VODKA keeps ray tracing on: without it the game skips its lighting and goes dark.
 
 **Sessions**
 
@@ -72,32 +79,13 @@ Game files are not included. Sake never downloads them.
   so and keeps only changes worth their cost to the picture. Ray tracing stays on.
 - Besides launch settings, the tuner can lower the game's own shadow and grass detail, where most of a frame
   goes on Apple GPUs.
-- Predictions start from typical values and switch to your Mac's own results once two sessions differ in one
-  setting. After a tuning, the next session checks it: if it gained under 3%, Sake suggests undoing it.
+- Predictions start from typical values and move to your Mac's own results as sessions add up, also when several settings
+  changed at once. After a tuning, the next session checks it: if it gained under 3%, Sake suggests undoing it.
 - **Apply** and **Undo** take one click, or turn on **Tune automatically after each session**.
 - Generated frames don't count toward the goal, so frame generation can't hide a slow GPU.
 
-**Game Settings**
-
-![Game Settings](docs/settings.png)
-
-- One page laid out like VODKA 0.8's in-game menu: **Graphics**, **Display**, **Controls** and **Advanced** tabs,
-  short groups, ‹ › steppers and a help panel that shows what the setting under the pointer does, when it
-  applies and its default.
-- The top line names what limited your last session and the next change to try.
-- Launch settings (upscaler, render scale, ray tracing, detail, output) and the game's own options file, the one
-  F10 edits in game, live side by side. Rows that need another option, such as HDR brightness, appear only
-  when that option is on.
-- The 81 untested engine overrides sit in closed groups on **Advanced**, next to **16-bit shader math**: an
-  experiment that runs the game's half-precision math natively on the Apple GPU.
-- Controllers: keyboard, mouse and controller work together and the game's prompts follow the last one used.
-  A DualSense gets rumble, adaptive triggers and light bar (and haptics over USB). Sake adds SDL3 so other
-  controllers XInput misses work too.
-- **Performance** keeps the technical switches: Metal 3 or 4, async compute, submit ahead, thread priority,
-  pipeline workers, shader prewarm, skipping geometry that is still compiling.
-
 **Mac app**
-- SwiftUI with SF Symbols. The window sizes itself to your display and every settings page fits one screen.
+- SwiftUI, Liquid Glass and SF Symbols. The window sizes itself to your display; ⌘1 to ⌘5 change page.
 - **Game** menu shortcuts: ⌘↩ Play, ⌘. Stop. Settings open with ⌘,.
 - The game runs at the highest scheduling priority and Sake stays out of App Nap while you play.
 - Updates come from GitHub Releases. Sake checks the SHA-256 and code signature before installing.
@@ -124,7 +112,7 @@ Set `SAKE_FORK` to use another checkout.
 
 ## Credits
 
-- [sahib453/WinMac](https://github.com/sahib453/WinMac): the default engine (GPL-3.0). Sake's Exit Game module
+- [sahib453/WinMac](https://github.com/sahib453/WinMac): the engine Sake's own is built on (GPL-3.0). Sake's Exit Game module
   for it is adapted from earlier GPL-3.0-or-later projects and keeps that licence.
 - [mathiash98/vodka-macos](https://github.com/mathiash98/vodka-macos): the VODKA engine
 - [skuza-oss/vodka](https://github.com/skuza-oss/vodka): the upstream project

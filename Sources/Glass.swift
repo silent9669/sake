@@ -3,66 +3,170 @@ import Charts
 
 // MARK: - Shared glass pieces
 
-/// Night sky with a low sun, from the app icon. Static: nothing animates while a game shares the GPU.
-struct AmbientBackground: View {
-    var strength: Double = 1
-    @Environment(\.colorScheme) private var scheme
+/// The splash picture from the game's own folder, with the player's own pictures after it.
+@MainActor
+final class SplashArt: ObservableObject {
+    /// One view of a picture: the point it closes in on, and how far.
+    struct Slide: Identifiable {
+        let id: Int
+        let image: NSImage
+        let focus: UnitPoint
+        let zoom: CGFloat
+    }
 
-    private static let night: [Color] = [
-        Color(red: 0.05, green: 0.07, blue: 0.16), Color(red: 0.09, green: 0.10, blue: 0.23), Color(red: 0.13, green: 0.09, blue: 0.29),
-        Color(red: 0.06, green: 0.10, blue: 0.21), Color(red: 0.17, green: 0.12, blue: 0.30), Color(red: 0.29, green: 0.13, blue: 0.27),
-        Color(red: 0.04, green: 0.07, blue: 0.14), Color(red: 0.23, green: 0.12, blue: 0.21), Color(red: 0.64, green: 0.28, blue: 0.16),
+    static let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Sake/Splash")
+
+    @Published private(set) var slides: [Slide] = []
+    /// Blurred once, for the pages with text on them.
+    @Published private(set) var soft: NSImage?
+
+    /// The splash is a collage: whole first, then its scenes one after the other.
+    private nonisolated static let scenes: [(x: CGFloat, y: CGFloat, zoom: CGFloat)] = [
+        (0.5, 0.5, 1), (0.22, 0.12, 1.75), (0.8, 0.1, 1.8), (0.14, 0.95, 1.8), (1, 0.2, 1.8), (0.78, 0.95, 1.8), (0, 0.1, 1.8),
     ]
-    private static let day: [Color] = [
-        Color(red: 0.93, green: 0.94, blue: 0.98), Color(red: 0.92, green: 0.92, blue: 0.98), Color(red: 0.94, green: 0.91, blue: 0.97),
-        Color(red: 0.92, green: 0.94, blue: 0.98), Color(red: 0.94, green: 0.91, blue: 0.97), Color(red: 0.98, green: 0.91, blue: 0.92),
-        Color(red: 0.94, green: 0.95, blue: 0.98), Color(red: 0.98, green: 0.92, blue: 0.92), Color(red: 1.00, green: 0.84, blue: 0.74),
-    ]
+
+    func load(for exe: URL?) {
+        let own = ((try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: nil)) ?? [])
+            .filter { ["png", "jpg", "jpeg", "heic", "webp"].contains($0.pathExtension.lowercased()) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let splash = exe.flatMap(GameIcon.splash)
+        guard let first = splash ?? own.first else { return }
+        Task.detached(priority: .userInitiated) {
+            var made: [Slide] = []
+            if let splash, let image = NSImage(contentsOf: splash) {
+                made = Self.scenes.enumerated().map {
+                    Slide(id: $0.offset, image: image, focus: UnitPoint(x: $0.element.x, y: $0.element.y), zoom: $0.element.zoom)
+                }
+            }
+            for url in own {
+                if let image = NSImage(contentsOf: url) { made.append(Slide(id: made.count, image: image, focus: .center, zoom: 1)) }
+            }
+            var soft: NSImage?
+            if let image = CIImage(contentsOf: first) {
+                let small = image.transformed(by: .init(scaleX: 0.5, y: 0.5))
+                let blurred = small.clampedToExtent().applyingGaussianBlur(sigma: 28).cropped(to: small.extent)
+                soft = CIContext().createCGImage(blurred, from: blurred.extent).map { NSImage(cgImage: $0, size: blurred.extent.size) }
+            }
+            await MainActor.run { [made, soft] in (self.slides, self.soft) = (made, soft) }
+        }
+    }
+}
+
+/// Home shows the art, a new view every five seconds; other pages a still, blurred one. Nothing moves while the
+/// game runs (it needs the GPU) or with Reduce Motion on.
+struct SplashBackground: View {
+    @ObservedObject var art: SplashArt
+    let clear: Bool
+    let playing: Bool
+    @State private var index = 0
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var moving: Bool { clear && !playing && !reduceMotion && art.slides.count > 1 }
 
     var body: some View {
-        MeshGradient(width: 3, height: 3, points: [
-            [0, 0], [0.5, 0], [1, 0],
-            [0, 0.5], [0.62, 0.42], [1, 0.5],
-            [0, 1], [0.45, 1], [1, 1],
-        ], colors: scheme == .dark ? Self.night : Self.day)
-        .opacity(strength)
-        .background(Color(nsColor: .windowBackgroundColor))
+        let shade = scheme == .dark ? Color.black : Color.white
+        ZStack {
+            shade
+            GeometryReader { geo in
+                ZStack {
+                    if clear {
+                        if art.slides.indices.contains(index) {
+                            SplashSlide(slide: art.slides[index], size: geo.size, moving: moving)
+                                .id(index)
+                                .transition(.opacity)
+                        }
+                    } else if let soft = art.soft {
+                        Image(nsImage: soft).resizable().scaledToFill()
+                            .frame(width: geo.size.width, height: geo.size.height).clipped()
+                    }
+                }
+            }
+            if clear {
+                LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .init(x: 0.5, y: 0.55), endPoint: .bottom)
+            } else {
+                shade.opacity(scheme == .dark ? 0.66 : 0.7)
+            }
+        }
+        .task(id: moving) {
+            while moving, (try? await Task.sleep(for: .seconds(5))) != nil {
+                withAnimation(.easeInOut(duration: 1.2)) { index = (index + 1) % art.slides.count }
+            }
+        }
+        .animation(.easeInOut(duration: 0.3), value: clear)
         .ignoresSafeArea()
+        .accessibilityHidden(true)
+    }
+}
+
+private struct SplashSlide: View {
+    let slide: SplashArt.Slide
+    let size: CGSize
+    let moving: Bool
+    @State private var drift = false
+
+    var body: some View {
+        Image(nsImage: slide.image)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFill()
+            .frame(width: size.width, height: size.height)
+            .scaleEffect(slide.zoom * (drift ? 1.07 : 1), anchor: slide.focus)
+            .clipped()
+            .onChange(of: moving, initial: true) {
+                guard moving else { return }
+                withAnimation(.linear(duration: 6.5)) { drift = true }
+            }
+    }
+}
+
+/// Secondary buttons on a glass panel: light text on a quiet capsule that brightens under the pointer.
+struct QuietButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .fontWeight(.medium)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 32)
+            .background(.primary.opacity(configuration.isPressed ? 0.26 : hovering && enabled ? 0.19 : 0.12), in: .capsule)
+            .contentShape(.capsule)
+            .opacity(enabled ? 1 : 0.4)
+            .onHover { hovering = $0 }
+            .animation(.smooth(duration: 0.15), value: hovering)
     }
 }
 
 extension View {
+    /// A floating control: 52 points high, glass that answers the pointer.
+    func glassCapsule() -> some View {
+        padding(.horizontal, 18)
+            .frame(height: 52)
+            .contentShape(.capsule)
+            .glassEffect(.regular.interactive(), in: .capsule)
+    }
+
     func glassPanel(cornerRadius: CGFloat = 28, tint: Color? = nil) -> some View {
         padding(22)
             .frame(maxWidth: .infinity, alignment: .leading)
             .glassEffect(tint.map { Glass.regular.tint($0) } ?? .regular, in: .rect(cornerRadius: cornerRadius))
     }
-
-    /// Grouped forms over the ambient backdrop, which also reaches under the floating sidebar.
-    func ambientForm() -> some View {
-        formStyle(.grouped)
-            .scrollContentBackground(.hidden)
-            .background { AmbientBackground(strength: 0.55).backgroundExtensionEffect() }
-    }
 }
 
-/// Two grouped forms side by side over the ambient backdrop, so settings fit on one screen.
-struct TwoColumnForm<Left: View, Right: View>: View {
-    @ViewBuilder var left: Left
-    @ViewBuilder var right: Right
+/// A name on the left, its value on the right (`LabeledContent` only does this inside a form).
+struct FactRow: View {
+    let title: String
+    let value: String
 
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            Form { left }
-                .formStyle(.grouped)
-                .scrollContentBackground(.hidden)
-            Form { right }
-                .formStyle(.grouped)
-                .scrollContentBackground(.hidden)
+        HStack(alignment: .firstTextBaseline) {
+            Text(title).foregroundStyle(.secondary)
+            Spacer(minLength: 12)
+            Text(value).multilineTextAlignment(.trailing)
         }
-        .frame(maxWidth: 1280)
-        .frame(maxWidth: .infinity)
-        .background { AmbientBackground(strength: 0.55).backgroundExtensionEffect() }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -156,6 +260,7 @@ struct MetricTile: View {
 
 // MARK: - Home
 
+/// The splash art with one glass bar at the bottom: how it ran, what it aims for, Play.
 struct HomeView: View {
     @ObservedObject var model: LauncherModel
     @ObservedObject var sessions: SessionStore
@@ -165,28 +270,30 @@ struct HomeView: View {
     let openSetup: () -> Void
 
     var body: some View {
-        ScrollView {
-            GlassEffectContainer(spacing: 18) {
-                VStack(spacing: 18) {
-                    hero
+        VStack(spacing: 14) {
+            Spacer(minLength: 0)
+            GlassEffectContainer(spacing: 14) {
+                VStack(spacing: 14) {
                     if model.runningFromDiskImage { installBanner }
                     if !model.canPlay && !model.isRunning && !model.isBusy && !issues.isEmpty { setupBanner }
-                    HStack(alignment: .top, spacing: 18) {
-                        goalPanel
-                        if model.isRunning {
-                            LivePanel(stats: model.fps, goal: model.frameCap) { model.setHUDMode($0) }
-                        } else {
-                            SessionPanel(model: model, report: sessions.latest, analyzing: sessions.analyzing,
-                                         openSessions: openSessions)
-                        }
+                    if model.isRunning {
+                        LivePanel(stats: model.fps, goal: model.frameCap) { model.setHUDMode($0) }
+                            .frame(width: 380)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    Text(title)
+                        .font(.system(size: 34 * scale, weight: .bold))
+                        .shadow(color: .black.opacity(0.55), radius: 12, y: 2)
+                        .contentTransition(.opacity)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    controls
                 }
-                .padding(28)
-                .frame(maxWidth: 1120)
             }
-            .frame(maxWidth: .infinity)
         }
-        .background { AmbientBackground().backgroundExtensionEffect() }
+        .padding(.horizontal, 28)
+        .padding(.bottom, 8)
+        .frame(maxWidth: 1240)
+        .frame(maxWidth: .infinity)
     }
 
     private var title: String {
@@ -195,56 +302,92 @@ struct HomeView: View {
         return model.statusSummary
     }
 
-    private var hero: some View {
-        HStack(spacing: 22) {
-            if let icon = appIconImage() {
-                Image(nsImage: icon)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: 96 * scale, height: 96 * scale)
-                    .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
-            }
-            VStack(alignment: .leading, spacing: 12) {
-                Text(title)
-                    .font(.system(size: 32 * scale, weight: .bold))
-                    .contentTransition(.opacity)
-                HStack(spacing: 8) {
-                    Chip(text: model.engine.label, symbol: "cpu")
-                    Chip(text: model.output.label, symbol: "display")
-                    if model.frameGeneration != .off { Chip(text: "2× frames", symbol: "square.stack.3d.forward.dottedline") }
-                    if model.rayTracing { Chip(text: "Ray tracing", symbol: "light.beacon.max") }
+    /// Each control floats over the art as its own piece of glass: glass on a glass panel goes flat.
+    private var controls: some View {
+        HStack(spacing: 12) {
+            if !model.isRunning, let report = sessions.reports.first(where: { $0.gameplaySeconds >= 45 }) {
+                Button(action: openSessions) {
+                    HStack(spacing: 10) {
+                        Text("\(Int(report.realFPS.rounded()))")
+                            .font(.system(size: 22 * scale, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(fpsColor(report.fps, goal: model.frameCap))
+                        Text("FPS last time")
+                    }
+                    .glassCapsule()
                 }
+                .help("Open Sessions")
             }
-            Spacer(minLength: 16)
+            Menu {
+                Picker("Preset", selection: $model.preset) {
+                    ForEach(Preset.allCases) { Label($0.rawValue, systemImage: $0.symbol).tag($0) }
+                }
+                .pickerStyle(.inline)
+            } label: { menuLabel(model.preset.rawValue, model.preset.symbol) }
+                .disabled(model.isRunning)
+            Menu {
+                Picker("Frame-rate limit", selection: option(\.frameCap)) {
+                    ForEach([20, 25, 30, 35, 40, 45, 60], id: \.self) { Text("\($0) FPS").tag($0) }
+                }
+                .pickerStyle(.inline)
+            } label: { menuLabel("\(model.frameCap) FPS", "speedometer") }
+            if model.engine.isWinMac { switchButton("Ray tracing", "light.beacon.max", \.rayTracing).disabled(model.isRunning) }
+            switchButton("FPS overlay", "gauge.with.needle", \.perfOverlay).disabled(model.isRunning)
+            Spacer(minLength: 12)
             playButton
         }
-        .glassPanel(cornerRadius: 34)
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .font(.system(size: 14 * scale, weight: .semibold))
+    }
+
+    private func menuLabel(_ text: String, _ symbol: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+            Text(text).lineLimit(1).fixedSize()
+            Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .bold)).opacity(0.6)
+        }
+        .glassCapsule()
+    }
+
+    private func switchButton(_ title: String, _ symbol: String, _ keyPath: ReferenceWritableKeyPath<LauncherModel, Bool>) -> some View {
+        let on = model[keyPath: keyPath]
+        return Button { withAnimation(.smooth) { model.setOption(keyPath, !on) } } label: {
+            Label(title, systemImage: symbol)
+                .symbolVariant(on ? .fill : .none)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 18)
+                .frame(height: 52)
+                .contentShape(.capsule)
+                .glassEffect(on ? .regular.tint(.accentColor.opacity(0.7)).interactive() : .regular.interactive(), in: .capsule)
+        }
+        .help("\(title): \(on ? "on" : "off")")
+        .accessibilityLabel(title)
+        .accessibilityValue(on ? "On" : "Off")
+        .accessibilityAddTraits(.isToggle)
+    }
+
+    private func option<T>(_ keyPath: ReferenceWritableKeyPath<LauncherModel, T>) -> Binding<T> {
+        Binding(get: { model[keyPath: keyPath] }, set: { model.setOption(keyPath, $0) })
     }
 
     @ViewBuilder
     private var playButton: some View {
-        if model.isRunning {
-            Button { model.stop() } label: {
-                Label("Stop", systemImage: "stop.fill")
-                    .font(.title2.weight(.semibold))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-            }
-            .buttonStyle(.glass)
-            .controlSize(.extraLarge)
-        } else if model.isBusy {
-            ProgressView().controlSize(.large)
+        if model.isBusy {
+            ProgressView().controlSize(.regular).glassCapsule()
         } else {
-            Button { model.play() } label: {
-                Label("Play", systemImage: "play.fill")
-                    .font(.title2.weight(.semibold))
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 6)
+            let running = model.isRunning, ready = running || model.canPlay
+            Button { running ? model.stop() : model.play() } label: {
+                Label(running ? "Stop" : "Play", systemImage: running ? "stop.fill" : "play.fill")
+                    .font(.system(size: 20 * scale, weight: .bold))
+                    .frame(width: 190, height: 60)
+                    .contentShape(.capsule)
+                    .glassEffect(running || !ready ? .regular.interactive() : .regular.tint(.accentColor).interactive(), in: .capsule)
             }
-            .buttonStyle(.glassProminent)
-            .controlSize(.extraLarge)
-            .disabled(!model.canPlay)
-            .help("Play (⌘↩)")
+            .disabled(!ready)
+            .opacity(ready ? 1 : 0.6)
         }
     }
 
@@ -254,7 +397,7 @@ struct HomeView: View {
                 .font(.headline)
             Spacer()
             Button("Install to Applications") { model.installToApplications() }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.borderedProminent)
         }
         .glassPanel(cornerRadius: 24)
     }
@@ -272,75 +415,12 @@ struct HomeView: View {
             }
             Spacer()
             Button("Open Setup", action: openSetup)
-                .buttonStyle(.glass)
+                .buttonStyle(QuietButtonStyle())
             Button("Run Auto Setup") { model.autoSetup() }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.borderedProminent)
                 .disabled(!model.forkReady || !model.gameReady)
         }
         .glassPanel(cornerRadius: 24, tint: .orange.opacity(0.18))
-    }
-
-    private func option<T>(_ keyPath: ReferenceWritableKeyPath<LauncherModel, T>) -> Binding<T> {
-        Binding(get: { model[keyPath: keyPath] }, set: { model.setOption(keyPath, $0) })
-    }
-
-    private func row<Content: View>(_ title: String, _ symbol: String, @ViewBuilder content: () -> Content) -> some View {
-        HStack {
-            Label(title, systemImage: symbol)
-                .symbolRenderingMode(.hierarchical)
-            Spacer()
-            content()
-        }
-    }
-
-    private var goalPanel: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                PanelHeader("Settings", symbol: "slider.horizontal.3")
-                Spacer()
-                Picker("Preset", selection: $model.preset) {
-                    ForEach(Preset.allCases) { Label($0.rawValue, systemImage: $0.symbol).tag($0) }
-                }
-                .labelsHidden()
-                .fixedSize()
-                .disabled(model.isRunning)
-            }
-            Picker("Goal", selection: option(\.frameCap)) {
-                ForEach([20, 30, 40, 60], id: \.self) { Text("\($0) FPS").tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.large)
-            Divider()
-            row("Render scale", "square.resize") {
-                Picker("Render scale", selection: option(\.renderScale)) {
-                    ForEach(RenderScale.allCases) { Text($0.label).tag($0) }
-                }
-                .labelsHidden()
-                .fixedSize()
-            }
-            if model.engine == .vodka {
-                row("Upscaler", "wand.and.stars") {
-                    Picker("Upscaler", selection: option(\.fsr4)) {
-                        ForEach(FSR4Mode.allCases) { Text($0.label).tag($0) }
-                    }
-                    .labelsHidden()
-                    .fixedSize()
-                }
-            }
-            row("Ray tracing", "light.beacon.max") {
-                Toggle("Ray tracing", isOn: option(\.rayTracing)).labelsHidden().toggleStyle(.switch)
-            }
-            row("Frame generation", "square.stack.3d.forward.dottedline") {
-                Toggle("Frame generation", isOn: Binding(get: { model.frameGeneration != .off },
-                                                         set: { model.setOption(\.frameGeneration, $0 ? .x2 : .off) }))
-                    .labelsHidden().toggleStyle(.switch)
-            }
-            row("FPS overlay", "gauge.with.needle") {
-                Toggle("FPS overlay", isOn: option(\.perfOverlay)).labelsHidden().toggleStyle(.switch)
-            }
-        }
-        .glassPanel()
     }
 }
 
@@ -373,7 +453,7 @@ struct SuggestionsBlock: View {
                 } label: {
                     Label(steps.count == 1 ? "Apply Change" : "Apply \(steps.count) Changes", systemImage: "wand.and.sparkles")
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.borderedProminent)
                 .disabled(model.isRunning)
             }
             if let tune = model.lastTune {
@@ -384,63 +464,13 @@ struct SuggestionsBlock: View {
                         .help(tune.steps.map(\.title).joined(separator: "\n"))
                     Spacer()
                     let undo = Button("Undo") { withAnimation(.smooth) { model.undoTuning() } }.disabled(model.isRunning)
-                    if plan.undo { undo.buttonStyle(.glassProminent) } else { undo.buttonStyle(.glass) }
+                    if plan.undo { undo.buttonStyle(.borderedProminent) } else { undo.buttonStyle(QuietButtonStyle()) }
                 }
             }
             Toggle("Tune automatically after each session", isOn: Binding(
                 get: { model.autoTune }, set: { model.setOption(\.autoTune, $0, custom: false) }))
                 .toggleStyle(.switch)
         }
-    }
-}
-
-struct SessionPanel: View {
-    @ObservedObject var model: LauncherModel
-    let report: SessionReport?
-    let analyzing: Bool
-    let openSessions: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            PanelHeader(title: "Last Session", symbol: "chart.xyaxis.line") {
-                if analyzing { ProgressView().controlSize(.small) }
-                if report != nil { Button("History", action: openSessions).buttonStyle(.glass) }
-            }
-            if let report {
-                let goal = model.frameCap
-                let bottleneck = report.bottleneck(goal: goal)
-                HStack(spacing: 18) {
-                    FPSRing(value: report.fps, goal: goal)
-                        .frame(width: 104, height: 104)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Label(bottleneck.title, systemImage: bottleneck.symbol)
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(bottleneck == .onTarget ? Color.green : bottleneck == .notEnoughData ? Color.secondary : Color.orange)
-                            .help(bottleneck.detail)
-                        if report.frameGeneration {
-                            Text("\(Int(report.realFPS.rounded())) rendered, doubled by frame generation")
-                                .foregroundStyle(.secondary)
-                        }
-                        Text("\(report.winmac ? "WinMac" : "VODKA"), \(report.date.formatted(.relative(presentation: .named)))")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                Divider()
-                SuggestionsBlock(model: model, report: report)
-            } else {
-                VStack(spacing: 10) {
-                    Image(systemName: "chart.line.uptrend.xyaxis")
-                        .font(.system(size: 34))
-                        .foregroundStyle(.secondary)
-                    Text("Play a session and Sake reports how it ran, then tunes for your goal.")
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, minHeight: 180)
-            }
-        }
-        .glassPanel()
     }
 }
 
@@ -510,7 +540,7 @@ struct SessionsView: View {
     @State private var selection: String?
 
     private var selected: SessionReport? {
-        store.reports.first { $0.id == selection } ?? store.latest
+        store.reports.first { $0.id == selection } ?? store.reports.first { $0.gameplaySeconds >= 45 } ?? store.latest
     }
 
     var body: some View {
@@ -547,7 +577,6 @@ struct SessionsView: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .background { AmbientBackground().backgroundExtensionEffect() }
     }
 
     private var trend: some View {
@@ -656,13 +685,17 @@ struct SessionDetail: View {
                 if report.draws > 0 {
                     MetricTile(title: "Draws a frame", value: String(format: "%.0f", report.draws), symbol: "square.stack.3d.up")
                 }
+                if let clock = report.gpuClock, let watts = report.gpuWatts {
+                    MetricTile(title: "GPU clock", value: String(format: "%.0f%%", clock * 100), symbol: "metronome")
+                    MetricTile(title: "GPU power", value: String(format: "%.0f W", watts), symbol: "bolt")
+                }
                 if let free = report.minHeadroomMB {
                     MetricTile(title: "Memory free", value: String(format: "%.0f GB", free / 1024), symbol: "memorychip")
                 }
             }
 
             HStack(spacing: 8) {
-                Chip(text: report.winmac ? "WinMac" : "VODKA", symbol: "cpu")
+                Chip(text: report.engineLabel, symbol: "cpu")
                 if let s = report.settings {
                     Chip(text: OutputSize(rawValue: s.output)?.label ?? s.output, symbol: "display")
                     Chip(text: RenderScale(rawValue: s.renderScale)?.label ?? "Auto", symbol: "square.resize")

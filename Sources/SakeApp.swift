@@ -246,7 +246,7 @@ enum Preset: String, CaseIterable, Identifiable {
             }
             return "Tuned for \(m.chip) with a \(m.gpuLabel): 1080p, 30 FPS, Metal 3, full prewarm, \(picks)."
         case .balanced: return "Series S, 720p -> 1080p, Metal 3, VSync, full prewarm, 30 FPS cap. Stable defaults."
-        case .performance: return "Series S native 720p, Metal 3, depth of field and heat haze off, reduced detail and density, 60 FPS cap. Highest FPS."
+        case .performance: return "Ray tracing off, shorter draw distance, fewer people and cars, depth of field and heat haze off, 60 FPS cap."
         case .fastStart: return "Series S, 720p -> 1080p, Metal 3, VSync, selective prewarm. Faster launch, more first-use stutter in game."
         case .fsr4: return "Series S, 720p -> 1080p, Metal 3, VSync, FSR 4 Full RG upscaling, full prewarm."
         case .custom: return "Manual settings."
@@ -491,6 +491,8 @@ final class FPSStats: ObservableObject {
     /// WinMac: its summaries give the GPU's time per frame and its hitch lines the stutters.
     @Published var winmac = false
     @Published var gpuMs: Double = 0
+    @Published var gpuClock: Double = 0
+    @Published var gpuWatts: Double = 0
     @Published var uploadMs: Double = 0
     @Published var presentMs: Double = 0
     @Published var metalMiB: Double = 0
@@ -521,6 +523,8 @@ final class FPSStats: ObservableObject {
         mode = .off
         winmac = false
         gpuMs = 0
+        gpuClock = 0
+        gpuWatts = 0
         uploadMs = 0
         presentMs = 0
         metalMiB = 0
@@ -865,6 +869,13 @@ final class LauncherModel: ObservableObject {
     @Published var threadQoS: Bool = true
     @Published var keepAwake: Bool = true
     @Published var sceneryFix: Bool = false
+    /// Sake Engine: overhead wires drawn again at full resolution, pooled depth planes, clean-up on its own thread,
+    /// and indirect dispatches without the bounds pass ahead of each.
+    @Published var wireOverlay = true
+    @Published var smoothMemory = true
+    @Published var backgroundReap = true
+    @Published var directDispatch = false
+    @Published var gameMode = true
     @Published var frameCap: Int = 30
     @Published var frameGeneration: FrameGeneration = .off
     @Published var textureDetail: TextureDetailOption = .standard
@@ -887,7 +898,7 @@ final class LauncherModel: ObservableObject {
                 : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/vodka-macos/data/7952987A/settings.ini"))
         }
     }
-    @Published var winmacPath = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("WinMac").path
+    @Published var winmacPath = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Sake/Engine").path
     var winmac: WinMac { WinMac(root: engine == .winmac ? WinMac.upstream : URL(fileURLWithPath: winmacPath)) }
     /// Where the running engine writes its play logs.
     var playLogs: URL { engine.isWinMac ? winmac.logs : paths.playLogs }
@@ -941,6 +952,9 @@ final class LauncherModel: ObservableObject {
     private var autoInput: Pipe?
     private var applyingPreset = false
     private var tailTimer: Timer?
+    private var gpuTimer: Timer?
+    private var gpuMeter: GPUMeter?
+    private var gpuReadings: [GPUMeter.Reading] = []
     private var tailHandle: FileHandle?
     private var tailStart = Date()
     private var gameActivity: NSObjectProtocol?
@@ -962,6 +976,31 @@ final class LauncherModel: ObservableObject {
         if engine.isWinMac { absorbWinMacLaunchChoices() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             self?.checkForUpdates(silent: true)
+            self?.previewHUD()
+        }
+    }
+
+    /// `-hudPreview full` (`simple`, `stress`) as launch arguments shows the overlay with sample numbers (screenshots).
+    private func previewHUD() {
+        guard let preview = UserDefaults.standard.string(forKey: "hudPreview") else { return }
+        (fps.winmac, fps.cap, fps.presentFPS, fps.renderFPS, fps.generatedFPS) = (true, 30, 42, 21, 21)
+        (fps.p99Ms, fps.longestMs, fps.gpuMs, fps.gpuClock, fps.gpuWatts, fps.memoryGB) = (52, 74, 47, 0.62, 14, 23)
+        fps.history = (0..<40).map { 40 + 6 * sin(Double($0) / 3) }
+        fps.mode = preview == "simple" ? .simple : .full
+        hud = FPSHUDController(stats: fps)
+        hud?.show()
+        // `-hudPreview stress`: every size the overlay takes, fast. It once closed the app.
+        guard preview == "stress" else { return }
+        Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let fps = self?.fps else { return }
+                fps.mode = Double.random(in: 0...1) < 0.2 ? HUDMode.allCases.randomElement()! : fps.mode
+                fps.presentFPS = .random(in: 0...240)
+                fps.generatedFPS = Bool.random() ? 20 : 0
+                fps.p99Ms = Bool.random() ? 50 : 0
+                fps.gpuHang = Bool.random()
+                fps.winmac = Double.random(in: 0...1) < 0.9
+            }
         }
     }
 
@@ -1090,8 +1129,8 @@ final class LauncherModel: ObservableObject {
 
     var statusSummary: String {
         if engine.isWinMac {
-            if !winmac.installed { return "WinMac not installed" }
-            if !winmac.ready { return "WinMac not built" }
+            if !winmac.installed { return "\(engine.label) engine not installed" }
+            if !winmac.ready { return "\(engine.label) engine not built" }
             if gameExecutable == nil { return "Game not found" }
             return missingFiles.isEmpty ? "Ready to play" : "Game files incomplete"
         }
@@ -1119,6 +1158,11 @@ final class LauncherModel: ObservableObject {
         threadQoS = d.object(forKey: "threadQoS") as? Bool ?? true
         keepAwake = d.object(forKey: "keepAwake") as? Bool ?? true
         sceneryFix = d.bool(forKey: "sceneryFix")
+        wireOverlay = d.object(forKey: "wireOverlay") as? Bool ?? true
+        smoothMemory = d.object(forKey: "smoothMemory") as? Bool ?? true
+        backgroundReap = d.object(forKey: "backgroundReap") as? Bool ?? true
+        directDispatch = d.bool(forKey: "directDispatch")
+        gameMode = d.object(forKey: "gameMode") as? Bool ?? true
         frameCap = d.object(forKey: "frameCap") as? Int ?? 30
         frameGeneration = d.string(forKey: "frameGeneration").flatMap(FrameGeneration.init(rawValue:)) ?? .off
         textureDetail = d.string(forKey: "textureDetail").flatMap(TextureDetailOption.init(rawValue:)) ?? .standard
@@ -1135,7 +1179,8 @@ final class LauncherModel: ObservableObject {
         submitAhead = d.object(forKey: "submitAhead") as? Bool ?? false
         autoTune = d.object(forKey: "autoTune") as? Bool ?? false
         fullscreen = d.object(forKey: "fullscreen") as? Bool ?? false
-        if let path = d.string(forKey: "winmacPath") { winmacPath = path }
+        // The engine lived in ~/WinMac before it had its own name.
+        if let path = d.string(forKey: "winmacPath"), !path.hasSuffix("/WinMac") { winmacPath = path }
         engine = d.string(forKey: "engine").map { $0 == "winmac" ? "sake" : $0 }.flatMap(Engine.init) ?? (winmac.installed ? .sake : .vodka)
         metalHUD = d.object(forKey: "metalHUD") as? Bool ?? false
         textureMemory = d.string(forKey: "textureMemory") ?? ""
@@ -1168,6 +1213,11 @@ final class LauncherModel: ObservableObject {
         d.set(threadQoS, forKey: "threadQoS")
         d.set(keepAwake, forKey: "keepAwake")
         d.set(sceneryFix, forKey: "sceneryFix")
+        d.set(wireOverlay, forKey: "wireOverlay")
+        d.set(smoothMemory, forKey: "smoothMemory")
+        d.set(backgroundReap, forKey: "backgroundReap")
+        d.set(directDispatch, forKey: "directDispatch")
+        d.set(gameMode, forKey: "gameMode")
         d.set(frameCap, forKey: "frameCap")
         d.set(frameGeneration.rawValue, forKey: "frameGeneration")
         d.set(textureDetail.rawValue, forKey: "textureDetail")
@@ -1205,7 +1255,7 @@ final class LauncherModel: ObservableObject {
     func resetSettings() {
         let d = UserDefaults.standard
         for key in ["gamePath", "forkPath", "preset", "output", "vsync", "prewarm", "fsr4", "threadQoS",
-                    "keepAwake", "frameCap", "perfOverlay", "frameGeneration", "textureDetail",
+                    "keepAwake", "sceneryFix", "wireOverlay", "smoothMemory", "backgroundReap", "directDispatch", "gameMode", "frameCap", "perfOverlay", "frameGeneration", "textureDetail",
                     "drawScale", "crowdDensity", "trafficDensity", "graphicsAPI", "rayTracing",
                     "framePriority", "reducedPostFX", "renderScale", "asyncCompute", "submitAhead", "autoTune", "lastTune", "fullscreen", "metalHUD", "textureMemory", "lightTileFix", "skipLateGeometry", "pipelineWorkers", "streamedTextures",
                     "sdlController", "nativeHalf", "stereoAudio", "uiScale", "accent", "appearance",
@@ -1253,6 +1303,16 @@ final class LauncherModel: ObservableObject {
             crowdDensity = .p50
             trafficDensity = .p50
             reducedPostFX = true
+            if engine.isWinMac {
+                output = .p1080
+                prewarm = true
+                // A frame here costs the same at 1120x624 and 736x416: fewer pixels only soften the picture.
+                renderScale = .balanced
+                rayTracing = false
+                drawScale = .p50
+                crowdDensity = .p25
+                trafficDensity = .p25
+            }
         }
         if p == .recommended {
             let tier = MachineInfo.current.tier
@@ -1260,7 +1320,8 @@ final class LauncherModel: ObservableObject {
                 renderScale = .balanced
                 reducedPostFX = true
             }
-            if tier == .entry {
+            // WinMac's own defaults are lighter than these (draw distance 70%, density 50%).
+            if tier == .entry && !engine.isWinMac {
                 drawScale = .p75
                 crowdDensity = .p75
                 trafficDensity = .p75
@@ -1300,16 +1361,21 @@ final class LauncherModel: ObservableObject {
 
     // MARK: Tuning from session history
 
+    /// WinMac's Default for draw distance and density is 70% and 50%, not the game's own 100%.
     var settingsSnapshot: SessionSettings {
         SessionSettings(preset: preset.rawValue, output: output.rawValue, renderScale: renderScale.rawValue,
                         frameCap: frameCap, rayTracing: rayTracing, reducedPostFX: reducedPostFX,
-                        textureDetail: textureDetail.rawValue, drawScale: drawScale.rawValue,
-                        crowdDensity: crowdDensity.rawValue, trafficDensity: trafficDensity.rawValue,
+                        textureDetail: textureDetail.rawValue,
+                        drawScale: engine.isWinMac && drawScale == .standard ? "0.7" : drawScale.rawValue,
+                        crowdDensity: engine.isWinMac && crowdDensity == .standard ? "0.5" : crowdDensity.rawValue,
+                        trafficDensity: engine.isWinMac && trafficDensity == .standard ? "0.5" : trafficDensity.rawValue,
                         frameGeneration: frameGeneration.rawValue, graphicsAPI: graphicsAPI.rawValue,
                         asyncCompute: asyncCompute, submitAhead: submitAhead, prewarm: prewarm,
                         gameOptions: Dictionary(uniqueKeysWithValues: TuneStep.gameKeys.compactMap { key in
                             gameOptions.options.first { $0.key == key }.map { (key, $0.value) }
-                        }))
+                        }),
+                        directDispatch: directDispatch,
+                        extras: engine.isWinMac ? "\(wireOverlay)\(smoothMemory)\(backgroundReap)\(sceneryFix)" : nil)
     }
 
     func restore(_ s: SessionSettings) {
@@ -1330,6 +1396,7 @@ final class LauncherModel: ObservableObject {
         asyncCompute = s.asyncCompute
         submitAhead = s.submitAhead
         prewarm = s.prewarm
+        directDispatch = s.directDispatch ?? directDispatch
         for key in TuneStep.gameKeys where gameOptions.options.contains(where: { $0.key == key }) {
             gameOptions.set(key, to: s.gameOptions?[key] ?? "default")
         }
@@ -1361,22 +1428,22 @@ final class LauncherModel: ObservableObject {
             plan.note = "The last changes added \(change)% FPS."
         }
         let bottleneck = report.bottleneck(goal: frameCap)
-        let pending = TuneStep.ladder(for: bottleneck).filter { !$0.isApplied(self) }
+        let pending = TuneStep.ladder(for: bottleneck, winmac: report.winmac).filter { !$0.isApplied(self) }
         guard bottleneck == .gpu || bottleneck == .submission else {
             plan.steps = Array(pending.prefix(1))
             return plan
         }
-        let model = TuneModel(from: sessions.reports.filter { $0.winmac == report.winmac })
+        let model = TuneModel(from: sessions.reports, winmac: report.winmac)
         let gpu = bottleneck == .gpu
         let goal = Double(frameCap) * 0.97
         let best = pending.reduce((report.realFPS, now)) { acc, step in
-            (acc.0 * model.gain(step, on: acc.1, gpuLimited: gpu), acc.1.applying(step))
+            (acc.0 * model.gain(acc.1, acc.1.applying(step), gpuLimited: gpu), acc.1.applying(step))
         }.0
         plan.reachable = best >= goal
         var fps = report.realFPS
         var settings = now
         for step in pending where fps < goal {
-            let gain = model.gain(step, on: settings, gpuLimited: gpu)
+            let gain = model.gain(settings, settings.applying(step), gpuLimited: gpu)
             // Out of reach, a change has to be worth its cost to the picture.
             guard gain >= (plan.reachable ? 1.015 : 1.04) else { continue }
             fps *= gain
@@ -2225,7 +2292,8 @@ final class LauncherModel: ObservableObject {
         if stereoAudio { env["LARP_MACOS_STEREO"] = "1" }
         var runtime: [String: String] = [
             "D3DM_MTL4": graphicsAPI == .metal4 ? "1" : "0",
-            "LARP_RT": rayTracing ? "hardware" : "off",
+            // Off, the game skips its lighting on this runtime and the picture goes dark.
+            "LARP_RT": "hardware",
             "LARP_FRAME_GENERATION": frameGeneration.rawValue,
             "LARP_MACOS_FRAME_PRIORITY": framePriority ? "1" : "0",
             "LARP_PERF_OVERLAY": "0",
@@ -2275,6 +2343,15 @@ final class LauncherModel: ObservableObject {
         var env = baseEnvironment()
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
         env["WINMAC_GPU"] = "metal"
+        // Every Wine start of a prefix must agree on msync: the server the version check leaves running for a few
+        // seconds otherwise refuses the game, which then quits before it opens. Wine says so on the sync channel.
+        env["WINEMSYNC"] = "1"
+        env["WINEDEBUG"] = "-all,err+sync"
+        if !wireOverlay { env["WINMAC_WIRE_OVERLAY"] = "0" }
+        // Measured on Apple family 9 (M3, M4): frames over 100 ms 3.5 to 0, the longest 246 to 100 ms.
+        if smoothMemory { env["WINMAC_DEPTH_TWIN_POOL"] = "1"; env["WINMAC_METAL_EVICT_IDLE_WRAPS"] = "1" }
+        if backgroundReap { env["WINMAC_METAL_ASYNC_REAP"] = "1" }
+        if directDispatch { env["WINMAC_METAL_DIRECT_INDIRECT_COMPUTE"] = "1" }
         env["RAYS"] = rayTracing ? "1" : "0"
         if rayTracing { env["RAYS_PLUS"] = "1" }
         env["WINMAC_OUTPUT"] = "\(output.size.width)x\(output.size.height)"
@@ -2309,6 +2386,9 @@ final class LauncherModel: ObservableObject {
         env["WINMAC_PAD_RUMBLE"] = "1"
         // Frames over 100 ms get a line naming where the time went: what the session report counts as stutters.
         env["WINMAC_METAL_HITCH_MS"] = "100"
+        // Every five seconds, where the CPU's and the GPU's time went: whether the GPU waits for work.
+        env["WINMAC_METAL_CPU_TIMES"] = "1"
+        env["WINMAC_METAL_STATS"] = "1"
         // What this run starts with, for the defaults F10's Graphics page shows.
         for (key, value) in winmacLaunchValues where !value.isEmpty {
             env["SAKE_LAUNCH_" + key.uppercased()] = value
@@ -2326,16 +2406,16 @@ final class LauncherModel: ObservableObject {
         if !winmac.patched, let patch = Bundle.main.url(forResource: "exit_game", withExtension: "rs") {
             do {
                 try winmac.addSakePatches(exitGame: patch)
-                appendLog("Adding Exit Game, the game's name and icon and the live frame rate to WinMac, then building it (a few minutes)...")
+                appendLog("Adding Exit Game, the game's name and icon and the live frame rate to \(engine.label), then building it (a few minutes)...")
             } catch {
-                appendLog("Sake's WinMac additions not added: \(error.localizedDescription).")
+                appendLog("Sake's additions not added: \(error.localizedDescription).")
             }
         }
         // WinMac's launcher builds winmac.exe when its sources changed; build first, so the icon added after stays.
         run(executable: winmac.root.appendingPathComponent("tools/macos/winmac.sh"), arguments: ["--version"],
-            environment: winmacEnvironment, label: "Build WinMac", directory: winmac.root) { [weak self] status in
+            environment: winmacEnvironment, label: "Check \(engine.label) engine", directory: winmac.root) { [weak self] status in
             guard let self else { return }
-            if status == 0 { self.startWinMac(exe) } else { self.appendLog("WinMac build failed with exit \(status).") }
+            if status == 0 { self.startWinMac(exe) } else { self.appendLog("\(self.engine.label) engine build failed with exit \(status).") }
         }
     }
 
@@ -2374,7 +2454,7 @@ final class LauncherModel: ObservableObject {
     }
 
     /// What WinMac's Metal pipelines were last built for: a new version, lighting or output size needs them again.
-    private var winmacPipelineKey: String { "\(winmac.version ?? "")|rays=\(rayTracing)|\(output.rawValue)" }
+    private var winmacPipelineKey: String { "\(engine.rawValue)|\(winmac.version ?? "")|rays=\(rayTracing)|\(output.rawValue)" }
 
     private func startWinMac(_ exe: URL) {
         try? FileManager.default.createDirectory(at: winmac.logs, withIntermediateDirectories: true)
@@ -2387,16 +2467,16 @@ final class LauncherModel: ObservableObject {
         let prepare = prewarm && UserDefaults.standard.string(forKey: "winmacPipelines") != key
         if prepare {
             env["WINMAC_PREWARM"] = "full"
-            appendLog("Building every Metal pipeline before play (about 5 minutes, once per WinMac version and setting).")
+            appendLog("Building every Metal pipeline before play (about 5 minutes, once per engine version and setting).")
         }
-        let log = winmac.logs.appendingPathComponent("play-winmac-\(Int(Date().timeIntervalSince1970)).log")
+        let log = winmac.logs.appendingPathComponent("play-\(engine.rawValue)-\(Int(Date().timeIntervalSince1970)).log")
         fps.reset()
         fps.winmac = true
         gameOptions.live = { [weak self] key, value in self?.changeWinMacOption(key, value) }
         fps.mode = perfOverlay ? .full : .off
         fps.cap = frameCap
         metricsBuffer = ""
-        appendLog("Launching \(exe.lastPathComponent) on WinMac \(winmac.version ?? "") with \(preset.rawValue) preset.")
+        appendLog("Launching \(exe.lastPathComponent) on the \(engine.label) engine \(winmac.version ?? "") with \(preset.rawValue) preset.")
         startGameSession()
         run(executable: URL(fileURLWithPath: "/bin/sh"),
             arguments: ["-c", "exec \"$0\" \"$1\" > \"$2\" 2>&1", winmac.launcher.path, exe.path, log.path],
@@ -2448,6 +2528,20 @@ final class LauncherModel: ObservableObject {
         }
     }
 
+    /// Merges the newest WinMac release under Sake's engine changes and builds it (`tools/macos/sake-update.sh`, which
+    /// leaves the engine as it was if the release clashes or does not build).
+    func updateSakeEngine() {
+        guard !isBusy, !isRunning else { return }
+        var env = winmacEnvironment
+        env["WINEDEBUG"] = "-all"
+        run(executable: winmac.root.appendingPathComponent("tools/macos/sake-update.sh"), arguments: [], environment: env,
+            label: "Update Sake engine", directory: winmac.root) { [weak self] status in
+            self?.refreshStatusSilently()
+            self?.objectWillChange.send()
+            if status != 0 { self?.appendLog("The Sake engine was not updated. The reason is above.") }
+        }
+    }
+
     /// Ends what WinMac's Wine still runs in its prefix (closing the window leaves helpers behind).
     private func endWinMacWine() {
         let kill = Process()
@@ -2467,13 +2561,42 @@ final class LauncherModel: ObservableObject {
             options: keepAwake ? [.userInitiated, .latencyCritical, .idleDisplaySleepDisabled] : [.userInitiated, .latencyCritical],
             reason: "Game running")
         setGameHotKeys(true)
+        if gameMode { setGameMode("on") }
+        gpuMeter = GPUMeter()
+        gpuReadings = []
+        gpuTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.readGPU() }
+        }
         tailTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.pollPlayLog() }
         }
     }
 
+    private func readGPU() {
+        guard let r = gpuMeter?.read() else { return }
+        fps.gpuClock = r.clock
+        fps.gpuWatts = r.watts
+        // Menus and loading leave the GPU mostly off: only the world counts for the session.
+        if fps.gpuMs >= 15 { gpuReadings.append(r) }
+    }
+
+    /// macOS turns Game Mode on by itself only for a full-screen game bundle, which Wine's process is not.
+    /// `gamepolicyctl` comes with Xcode; without it nothing changes.
+    private func setGameMode(_ policy: String) {
+        let tool = Process()
+        tool.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        tool.arguments = ["gamepolicyctl", "game-mode", "set", policy]
+        tool.standardOutput = FileHandle.nullDevice
+        tool.standardError = FileHandle.nullDevice
+        try? tool.run()
+    }
+
     private func stopGameSession() {
         setGameHotKeys(false)
+        if gameMode { setGameMode("auto") }
+        gpuTimer?.invalidate()
+        gpuTimer = nil
+        gpuMeter = nil
         pollPlayLog()
         tailTimer?.invalidate()
         tailTimer = nil
@@ -2488,6 +2611,11 @@ final class LauncherModel: ObservableObject {
         sessionSettings = nil
         sessions.scan(playLogs, settings: played, since: tailStart) { [weak self] made in
             guard let self, let report = made.first else { return }
+            if !self.gpuReadings.isEmpty {
+                let n = Double(self.gpuReadings.count)
+                self.sessions.record(report, gpuClock: self.gpuReadings.map(\.clock).reduce(0, +) / n,
+                                     gpuWatts: self.gpuReadings.map(\.watts).reduce(0, +) / n)
+            }
             self.appendLog("Session: \(Int(report.realFPS.rounded())) FPS in gameplay, \(report.bottleneck(goal: self.frameCap).title).")
             guard self.autoTune else { return }
             let plan = self.plan(for: report)
@@ -2665,7 +2793,7 @@ final class HUDWindow: NSPanel {
 final class FPSHUDController {
     private let panel: HUDWindow
     private let hosting: NSHostingView<FPSHUDView>
-    private var modeSink: AnyCancellable?
+    private var statsSink: AnyCancellable?
 
     init(stats: FPSStats) {
         hosting = NSHostingView(rootView: FPSHUDView(stats: stats))
@@ -2675,7 +2803,13 @@ final class FPSHUDController {
         let panel = HUDWindow(contentRect: NSRect(origin: .zero, size: size),
                               styleMask: [.borderless, .nonactivatingPanel],
                               backing: .buffered, defer: false)
-        panel.contentView = hosting
+        // As the window's own content view the hosting view resizes the window during layout, which AppKit ends the
+        // app for when it repeats.
+        let container = NSView(frame: NSRect(origin: .zero, size: size))
+        hosting.frame = container.bounds
+        hosting.autoresizingMask = [.width, .height]
+        container.addSubview(hosting)
+        panel.contentView = container
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -2685,9 +2819,9 @@ final class FPSHUDController {
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         self.panel = panel
-        modeSink = stats.$mode.receive(on: DispatchQueue.main).sink { [weak self] mode in
-            guard mode != .off else { return }
-            DispatchQueue.main.async { self?.fit() }
+        statsSink = stats.objectWillChange.debounce(for: .milliseconds(50), scheduler: DispatchQueue.main).sink { [weak self] in
+            guard stats.mode != .off else { return }
+            self?.fit()
         }
     }
 
@@ -2704,12 +2838,13 @@ final class FPSHUDController {
         let size = hosting.fittingSize
         if size.width > 0 && size.height > 0 && panel.frame.size != size {
             panel.setContentSize(size)
+            place()
         }
-        place()
     }
 
     func show() {
         fit()
+        place()
         panel.orderFrontRegardless()
     }
 
@@ -2747,133 +2882,107 @@ struct FPSHUDView: View {
         return max(2, Int((stats.presentFPS / max(stats.renderFPS, 0.1)).rounded()))
     }
 
-    // MARK: Compact: the rate, its health, the 1% low and frame generation.
+    /// Clear glass keeps the game visible behind it; the dark tint keeps white text readable over a bright sky.
+    private var glass: Glass { .clear.tint(.black.opacity(0.42)) }
+
+    // MARK: Compact
 
     private var compact: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Circle().fill(health).frame(width: 7, height: 7).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(fpsText)
-                    .font(.system(size: 22, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .contentTransition(.numericText())
-                Text("FPS").font(.system(size: 10, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.6))
-            }
+        HStack(spacing: 12) {
+            rate(size: 26)
             if stats.low1Percent > 0 {
-                Text("1% \(Int(stats.low1Percent.rounded()))")
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.75))
+                Text("\(Int(stats.low1Percent.rounded())) low").foregroundStyle(.white.opacity(0.8))
             }
-            if let fg = fgFactor { pill("FG \(fg)×", tint: .white) } else if stats.gpuHang { pill("GPU hang", tint: .orange) }
+            if stats.gpuHang {
+                Label("GPU hang", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            } else if let fg = fgFactor {
+                Label("\(fg)×", systemImage: "square.stack.3d.forward.dottedline").foregroundStyle(.white.opacity(0.8))
+            }
         }
+        .font(.system(size: 13, weight: .semibold, design: .rounded))
+        .monospacedDigit()
         .foregroundStyle(.white)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .glassEffect(.regular.tint(Color.black.opacity(0.34)), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 1))
+        .padding(.horizontal, 18)
+        .frame(height: 46)
+        .glassEffect(glass, in: .capsule)
+    }
+
+    private func rate(size: CGFloat) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Text(fpsText)
+                .font(.system(size: size, weight: .bold, design: .rounded))
+                .foregroundStyle(health)
+                .contentTransition(.numericText())
+            Text("FPS").font(.system(size: size * 0.42, weight: .bold, design: .rounded)).foregroundStyle(.white.opacity(0.75))
+        }
+        .monospacedDigit()
     }
 
     // MARK: Details
 
     private var details: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Circle().fill(health).frame(width: 9, height: 9).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 4 }
-                Text(fpsText)
-                    .font(.system(size: 38, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .contentTransition(.numericText())
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("FPS").font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.62))
-                    if stats.renderFPS > 0, fgFactor != nil {
-                        Text("\(Int(stats.renderFPS.rounded())) rendered")
-                            .font(.system(size: 10, weight: .medium, design: .rounded))
-                            .foregroundStyle(.white.opacity(0.55))
-                    }
-                }
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                rate(size: 46)
                 Spacer()
-                if let fg = fgFactor { pill("FG \(fg)×", tint: .white) } else if stats.gpuHang { pill("GPU hang", tint: .orange) }
+                if stats.gpuHang {
+                    Label("GPU hang", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                } else if stats.renderFPS > 0, fgFactor != nil {
+                    Text("\(Int(stats.renderFPS.rounded())) rendered").foregroundStyle(.white.opacity(0.8))
+                }
             }
-            FPSGraph(values: stats.history, goal: Double(stats.cap))
-                .frame(height: 34)
-            section("Frames") {
-                metric("Frame", stats.frameMs > 0 ? String(format: "%.1f ms", stats.frameMs) : "—")
+            FPSGraph(values: stats.history, goal: Double(stats.cap)).frame(height: 40)
+            if stats.winmac { gpuBudget }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 3), spacing: 12) {
                 metric("1% low", stats.low1Percent > 0 ? String(format: "%.0f", stats.low1Percent) : "—")
                 metric("Longest", stats.longestMs > 0 ? String(format: "%.0f ms", stats.longestMs) : "—")
-            }
-            if stats.winmac {
-                gpuBudget
-                section("Memory") {
-                    metric("Mac", stats.memoryGB > 0 ? String(format: "%.1f / %d GB", stats.memoryGB, MachineInfo.current.memoryGB) : "—")
-                    metric("Metal", stats.metalMiB > 0 ? String(format: "%.1f GB", stats.metalMiB / 1024) : "—")
-                    metric("Heat", thermal)
-                }
-                section("Session") {
-                    metric("Time", elapsed)
+                if stats.winmac {
                     metric("Stutters", "\(stats.stutters)")
-                    metric("Window", stats.drawable.isEmpty ? "—" : stats.drawable.replacingOccurrences(of: "x", with: "×"))
-                }
-            } else {
-                section("Render") {
+                    metric("GPU clock", stats.gpuClock > 0 ? String(format: "%.0f%%", stats.gpuClock * 100) : "—")
+                    metric("GPU power", stats.gpuWatts > 0 ? String(format: "%.0f W", stats.gpuWatts) : "—")
+                    metric("Memory", stats.memoryGB > 0 ? String(format: "%.0f GB", stats.memoryGB) : "—")
+                } else {
+                    metric("PSO wait", stats.psoMs > 0 ? String(format: "%.2f ms", stats.psoMs) : "—")
                     metric("Prepare", stats.prepMs > 0 ? String(format: "%.2f ms", stats.prepMs) : "—")
                     metric("Wait", stats.frameWaitMs > 0 ? String(format: "%.1f ms", stats.frameWaitMs) : "—")
-                    metric("PSO wait", stats.psoMs > 0 ? String(format: "%.2f ms", stats.psoMs) : "—")
-                }
-                section("Work") {
                     metric("Draws", stats.drawsPerFrame > 0 ? String(format: "%.0f", stats.drawsPerFrame) : "—")
-                    metric("DXR", stats.dxrBuilds > 0 ? String(format: "%.0f", stats.dxrBuilds) : "—")
-                    metric("Heat", thermal)
                 }
             }
-            HStack(spacing: 12) {
-                keyHint("⌘O", "Compact")
-                keyHint("fn F10", "Settings")
+            HStack {
+                Label(elapsed, systemImage: "clock")
+                Spacer()
+                Label(thermal, systemImage: "thermometer.medium")
+                Spacer()
+                Text("⌘O")
             }
+            .foregroundStyle(.white.opacity(0.75))
         }
+        .font(.system(size: 12, weight: .semibold, design: .rounded))
+        .monospacedDigit()
         .foregroundStyle(.white)
-        .padding(16)
-        .frame(width: 320)
-        .glassEffect(.regular.tint(Color.black.opacity(0.34)),
-                     in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
-        )
+        .padding(20)
+        .frame(width: 310)
+        .glassEffect(glass, in: .rect(cornerRadius: 30))
     }
 
     /// GPU time per rendered frame against the time the frame-rate limit allows.
     private var gpuBudget: some View {
         let budget = 1000 / Double(stats.cap > 0 ? stats.cap : 30)
         let share = stats.gpuMs / budget
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(spacing: 6) {
             HStack {
-                Text("GPU").font(.system(size: 9, weight: .bold, design: .rounded)).foregroundStyle(.white.opacity(0.45))
+                Text("GPU").foregroundStyle(.white.opacity(0.75))
                 Spacer()
-                Text(stats.gpuMs > 0 ? String(format: "%.1f of %.0f ms", stats.gpuMs, budget) : "—")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
+                Text(stats.gpuMs > 0 ? String(format: "%.0f of %.0f ms", stats.gpuMs, budget) : "—")
             }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.12))
-                    Capsule().fill(share > 1 ? Color.orange : share > 0.85 ? Color.yellow : Color.green)
-                        .frame(width: geo.size.width * min(max(share, 0), 1))
+            Capsule().fill(.white.opacity(0.18))
+                .overlay(alignment: .leading) {
+                    GeometryReader { geo in
+                        Capsule().fill(share > 1 ? Color.orange : share > 0.85 ? Color.yellow : Color.green)
+                            .frame(width: geo.size.width * min(max(share, 0), 1))
+                    }
                 }
-            }
-            .frame(height: 5)
-            HStack(spacing: 18) {
-                metric("Upload", stats.uploadMs > 0 ? String(format: "%.1f ms", stats.uploadMs) : "—")
-                metric("Present", stats.presentMs > 0 ? String(format: "%.1f ms", stats.presentMs) : "—")
-                metric("Busy", stats.gpuMs > 0 ? String(format: "%.0f%%", min(share, 9.99) * 100) : "—")
-            }
-        }
-    }
-
-    private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title.uppercased()).font(.system(size: 9, weight: .bold, design: .rounded)).foregroundStyle(.white.opacity(0.45))
-            HStack(spacing: 18) { content() }
+                .frame(height: 6)
         }
     }
 
@@ -2893,38 +3002,10 @@ struct FPSHUDView: View {
     }
 
     private func metric(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(label.uppercased())
-                .font(.system(size: 9, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white.opacity(0.55))
-            Text(value)
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.white)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value).font(.system(size: 16, weight: .bold, design: .rounded))
+            Text(label).font(.system(size: 11, weight: .medium, design: .rounded)).foregroundStyle(.white.opacity(0.75))
         }
-    }
-
-    private func keyHint(_ key: String, _ action: String) -> some View {
-        HStack(spacing: 5) {
-            Text(key)
-                .font(.system(size: 9, weight: .bold, design: .rounded))
-                .foregroundStyle(.white.opacity(0.9))
-                .padding(.horizontal, 5)
-                .padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color.white.opacity(0.4)))
-            Text(action)
-                .font(.system(size: 10, weight: .medium, design: .rounded))
-                .foregroundStyle(.white.opacity(0.6))
-        }
-    }
-
-    private func pill(_ text: String, tint: Color) -> some View {
-        Text(text)
-            .font(.system(size: 11, weight: .bold, design: .rounded))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(Color.white.opacity(0.14)))
     }
 }
 
@@ -2958,10 +3039,9 @@ struct FPSGraph: View {
 // MARK: - Main window
 
 enum Pane: String, CaseIterable, Identifiable, Hashable {
-    case play = "Play"
+    case home = "Home"
+    case settings = "Settings"
     case sessions = "Sessions"
-    case gameOptions = "Game Settings"
-    case performance = "Performance"
     case setup = "Setup"
     case log = "Log"
 
@@ -2969,17 +3049,13 @@ enum Pane: String, CaseIterable, Identifiable, Hashable {
 
     var icon: String {
         switch self {
-        case .play: return "gamecontroller"
+        case .home: return "house"
+        case .settings: return "slider.horizontal.3"
         case .sessions: return "chart.xyaxis.line"
-        case .performance: return "gauge.with.dots.needle.67percent"
-        case .gameOptions: return "slider.horizontal.3"
         case .setup: return "wrench.and.screwdriver"
-        case .log: return "terminal"
+        case .log: return "text.alignleft"
         }
     }
-
-    static let game: [Pane] = [.play, .sessions, .gameOptions, .performance]
-    static let system: [Pane] = [.setup, .log]
 }
 
 struct ReadinessCheck: Identifiable {
@@ -2993,21 +3069,18 @@ struct StatusRow: View {
     let check: ReadinessCheck
 
     var body: some View {
-        LabeledContent {
+        HStack(spacing: 10) {
+            Image(systemName: check.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(check.ok ? Color.green : Color.orange)
+            Text(check.title)
+            Spacer(minLength: 16)
             Text(check.detail)
-                .font(.callout.monospaced())
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .textSelection(.enabled)
-        } label: {
-            Label {
-                Text(check.title)
-            } icon: {
-                Image(systemName: check.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(check.ok ? Color.green : Color.orange)
-            }
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -3021,132 +3094,120 @@ func appIconImage() -> NSImage? {
 
 struct ContentView: View {
     @ObservedObject var model: LauncherModel
-    @State private var pane: Pane? = .play
+    /// `-pane Settings` as a launch argument opens that page (screenshots).
+    @State private var pane = UserDefaults.standard.string(forKey: "pane").flatMap(Pane.init) ?? .home
+    @StateObject private var art = SplashArt()
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.controlActiveState) private var active
+    @Namespace private var selection
 
     private var s: CGFloat { CGFloat(model.uiScale) }
-    private var current: Pane { pane ?? .play }
 
     var body: some View {
-        NavigationSplitView {
-            List(selection: $pane) {
-                Section("Game") { ForEach(Pane.game) { sidebarRow($0) } }
-                Section("System") { ForEach(Pane.system) { sidebarRow($0) } }
-            }
-            .navigationSplitViewColumnWidth(min: 190, ideal: 215, max: 280)
-            .safeAreaInset(edge: .bottom, spacing: 0) { sidebarFooter }
-        } detail: {
-            detail
-                .toolbar(removing: current == .play ? .title : nil)
-                .navigationTitle(current.rawValue)
-                .navigationSubtitle(model.isRunning ? "Playing" : model.statusSummary)
-                .toolbar { toolbar }
-        }
-        .font(.system(size: 13 * s))
-        .controlSize(s >= 1.25 ? .large : .regular)
-        .tint(model.accentColor)
-        .preferredColorScheme(model.appearance.colorScheme)
-        .frame(minWidth: 900, minHeight: 620)
+        page
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Room for the window's buttons, which float over the art.
+            .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 36) }
+            .safeAreaInset(edge: .bottom, spacing: 0) { bar }
+            // Light text over the art in either appearance.
+            .environment(\.colorScheme, pane == .home ? .dark : scheme)
+            .background { SplashBackground(art: art, clear: pane == .home, playing: model.isRunning) }
+            .ignoresSafeArea(edges: .top)
+            .font(.system(size: 13 * s))
+            .controlSize(.large)
+            .buttonBorderShape(.capsule)
+            .tint(model.accentColor)
+            .preferredColorScheme(model.appearance.colorScheme)
+            .frame(minWidth: 1020, minHeight: 680)
+            .onAppear { art.load(for: model.gameExecutable) }
+            .onChange(of: model.gameExecutable) { art.load(for: model.gameExecutable) }
     }
 
-    private func sidebarRow(_ p: Pane) -> some View {
-        Label(p.rawValue, systemImage: p.icon)
-            .badge(p == .setup ? setupIssues : 0)
-            .tag(p)
-    }
+    // MARK: Navigation bar
 
-    private var setupIssues: Int {
-        playIssues.count + model.missingDependencies.count
-    }
-
-    private var statusColor: Color {
-        if model.isRunning || model.canPlay { return .green }
-        return model.gameReady && model.binaryReady ? .yellow : .orange
-    }
-
-    private var sidebarFooter: some View {
-        HStack(spacing: 8) {
-            Circle().fill(statusColor).frame(width: 8, height: 8)
-            Text(model.isRunning ? "Playing" : model.statusSummary)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            SettingsLink {
-                Image(systemName: "gearshape")
-            }
-            .buttonStyle(.borderless)
-            .help("Settings")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-    }
-
-    @ToolbarContentBuilder
-    private var toolbar: some ToolbarContent {
-        switch current {
-        case .log:
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button("Benchmark", systemImage: "chart.bar") { model.benchmarkLatest() }
-                    .help("Summarize the latest play log")
-                Button("Export Logs", systemImage: "square.and.arrow.up") { model.exportDiagnostics() }
-                Button("Open Logs Folder", systemImage: "folder") { model.openLogs() }
-                Button("Clear", systemImage: "trash") { model.log.clear() }
-            }
-        case .gameOptions:
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button("Reset All", systemImage: "arrow.counterclockwise") { model.gameOptions.resetAll() }
-                    .disabled(model.isRunning || model.gameOptions.modifiedCount == 0)
-                    .help("Return every game option to Default")
-                Button("Show File", systemImage: "doc.text.magnifyingglass") {
-                    NSWorkspace.shared.activateFileViewerSelecting([model.gameOptions.url])
+    private var bar: some View {
+        ZStack {
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 2) {
+                    ForEach(Pane.allCases) { tab($0) }
                 }
-                .disabled(!model.gameOptions.exists)
+                .padding(5)
+                .glassEffect(.regular, in: .capsule)
             }
-        case .play:
-            ToolbarItem(placement: .primaryAction) { EmptyView() }
-        default:
-            ToolbarItem(placement: .primaryAction) { playControl(large: false) }
+            HStack(spacing: 10) {
+                Spacer()
+                if pane != .home { playControl }
+                SettingsLink { Image(systemName: "gearshape").font(.system(size: 17, weight: .semibold)).frame(width: 46, height: 46).contentShape(.circle)
+                        .glassEffect(.regular.interactive(), in: .circle) }
+                    .buttonStyle(.plain)
+                    .help("App settings")
+                    .accessibilityLabel("App settings")
+            }
+            .controlSize(.large)
         }
+        .padding(.horizontal, 28)
+        .padding(.top, 10)
+        .padding(.bottom, 18)
+    }
+
+    private func tab(_ p: Pane) -> some View {
+        Button { withAnimation(.smooth(duration: 0.28)) { pane = p } } label: {
+            Label(p.rawValue, systemImage: p.icon)
+                .symbolVariant(pane == p ? .fill : .none)
+                .font(.system(size: 13 * s, weight: .semibold))
+                .padding(.horizontal, 16)
+                .frame(height: 42)
+                .overlay(alignment: .topTrailing) {
+                    if p == .setup && !playIssues.isEmpty {
+                        Circle().fill(.orange).frame(width: 7, height: 7).offset(x: -5, y: 5)
+                    }
+                }
+                .background {
+                    if pane == p {
+                        Color.clear
+                            .glassEffect(.regular.tint(.accentColor.opacity(0.75)).interactive(), in: .capsule)
+                            .matchedGeometryEffect(id: "tab", in: selection)
+                    }
+                }
+                .foregroundStyle(pane == p && active != .inactive ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(KeyEquivalent(Character("\(Pane.allCases.firstIndex(of: p)! + 1)")), modifiers: .command)
+        .accessibilityAddTraits(pane == p ? .isSelected : [])
     }
 
     @ViewBuilder
-    private func playControl(large: Bool) -> some View {
+    private var playControl: some View {
         if model.isRunning {
-            Button("Stop", systemImage: "stop.fill") { model.stop() }
-                .buttonStyle(.glass)
-                .controlSize(large ? .extraLarge : .regular)
+            Button("Stop", systemImage: "stop.fill") { model.stop() }.buttonStyle(.glass)
         } else {
             Button("Play", systemImage: "play.fill") { model.play() }
                 .buttonStyle(.glassProminent)
-                .controlSize(large ? .extraLarge : .regular)
                 .disabled(!model.canPlay)
         }
     }
 
     @ViewBuilder
-    private var detail: some View {
-        switch current {
-        case .play:
+    private var page: some View {
+        switch pane {
+        case .home:
             HomeView(model: model, sessions: model.sessions, issues: playIssues, scale: s,
                      openSessions: { pane = .sessions }, openSetup: { pane = .setup })
+        case .settings: GameSettingsView(model: model, store: model.gameOptions, sessions: model.sessions)
         case .sessions: SessionsView(model: model, store: model.sessions)
-        case .performance: performancePane
-        case .gameOptions: GameSettingsView(model: model, store: model.gameOptions, sessions: model.sessions)
-        case .setup: setupPane
-        case .log: LogView(store: model.log, fontSize: 12 * s)
+        case .setup: SetupView(model: model, checks: checks)
+        case .log: LogPage(model: model, fontSize: 12 * s)
         }
-    }
-
-    private func option<T>(_ keyPath: ReferenceWritableKeyPath<LauncherModel, T>) -> Binding<T> {
-        Binding(get: { model[keyPath: keyPath] }, set: { model.setOption(keyPath, $0) })
     }
 
     private var checks: [ReadinessCheck] {
         if model.engine.isWinMac {
             let w = model.winmac
             return [
-                ReadinessCheck(ok: w.installed, title: model.engine.label, detail: w.installed ? (w.version ?? "Installed") : (model.engine == .winmac ? "Install below" : "Missing")),
+                ReadinessCheck(ok: w.installed, title: "\(model.engine.label) engine", detail: w.installed ? (w.version ?? "Installed") : (model.engine == .winmac ? "Install below" : "Missing")),
                 ReadinessCheck(ok: w.ready, title: "Wine, D3DMetal and Metal bridge", detail: w.ready ? "Built" : "Needs Apple's Game Porting Toolkit .dmg in Downloads, then Install"),
-                ReadinessCheck(ok: w.patched, title: "Sake's WinMac additions", detail: w.patched ? "Exit Game, window name, live frame rate" : "Added on next Play"),
+                ReadinessCheck(ok: w.patched, title: "Sake's additions", detail: w.patched ? "Exit Game, window name, live frame rate" : "Added on next Play"),
                 ReadinessCheck(ok: model.gameReady, title: "Game files",
                                detail: model.gameExecutable == nil ? "Not found"
                                    : model.missingFiles.isEmpty ? "Complete" : "Missing \(model.missingFiles.joined(separator: ", "))"),
@@ -3170,186 +3231,200 @@ struct ContentView: View {
     }
 
     private var playIssues: [ReadinessCheck] {
-        checks.filter { !$0.ok && !["D3D12 and DXR probe", "Saved game config", "Sake's WinMac additions"].contains($0.title) }
+        checks.filter { !$0.ok && !["D3D12 and DXR probe", "Saved game config", "Sake's additions"].contains($0.title) }
     }
 
-    // MARK: Rows
+}
 
-    private func toggle(_ title: String, _ symbol: String, _ keyPath: ReferenceWritableKeyPath<LauncherModel, Bool>,
-                        help: String = "") -> some View {
-        Toggle(isOn: option(keyPath)) { Label(title, systemImage: symbol) }
-            .help(help)
+// MARK: - Setup
+
+struct SetupView: View {
+    @ObservedObject var model: LauncherModel
+    let checks: [ReadinessCheck]
+
+    private var busy: Bool { model.isBusy || model.isRunning }
+
+    var body: some View {
+        ScrollView {
+            GlassEffectContainer(spacing: 16) {
+                VStack(spacing: 16) {
+                    HStack(spacing: 16) { ForEach(Engine.allCases) { engineCard($0) } }
+                    HStack(alignment: .top, spacing: 16) {
+                        enginePanel
+                        VStack(spacing: 16) {
+                            gamePanel
+                            macPanel
+                        }
+                    }
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 16)
+                .frame(maxWidth: 1180)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .scrollEdgeEffectStyle(.soft, for: .vertical)
     }
 
-    private func picker<T: Hashable>(_ title: String, _ symbol: String, _ keyPath: ReferenceWritableKeyPath<LauncherModel, T>,
-                                     _ items: [T], help: String = "", label: @escaping (T) -> String) -> some View {
-        Picker(selection: option(keyPath)) {
-            ForEach(items, id: \.self) { Text(label($0)).tag($0) }
+    private func engineCard(_ e: Engine) -> some View {
+        let on = model.engine == e
+        return Button {
+            guard !on else { return }
+            withAnimation(.smooth) {
+                model.engine = e
+                model.applyPreset(model.preset)
+                model.saveSettings()
+                model.refreshStatusSilently()
+            }
         } label: {
-            Label(title, systemImage: symbol)
+            HStack(alignment: .top, spacing: 14) {
+                Image(systemName: e.symbol)
+                    .font(.system(size: 24, weight: .semibold))
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(.tint)
+                    .frame(width: 32)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(e.label).font(.title3.weight(.semibold))
+                    Text(e.about)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(on ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
+            .contentShape(.rect(cornerRadius: 24))
         }
-        .help(help)
+        .buttonStyle(.plain)
+        .glassEffect(on ? .regular.tint(.accentColor.opacity(0.28)).interactive() : .regular.interactive(), in: .rect(cornerRadius: 24))
+        .disabled(busy)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
-    // MARK: Performance
-
-    @ViewBuilder private var performancePane: some View {
-        if model.engine.isWinMac { winmacPerformance } else { vodkaPerformance }
-    }
-
-    private var winmacPerformance: some View {
-        TwoColumnForm {
-            Section {
-                Picker(selection: $model.preset) {
-                    ForEach(Preset.allCases) { Label($0.rawValue, systemImage: $0.symbol).tag($0) }
-                } label: {
-                    Label("Preset", systemImage: model.preset.symbol)
+    private var enginePanel: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            PanelHeader(title: model.engine.label, symbol: model.engine.symbol) {
+                if model.isBusy {
+                    ProgressView().controlSize(.small)
+                    Text(model.taskLabel).foregroundStyle(.secondary)
+                } else if checks.allSatisfy(\.ok) {
+                    Text("Ready").foregroundStyle(.green)
                 }
             }
-            Section("Frames") {
-                picker("Frame generation", "square.stack.3d.forward.dottedline", \.frameGeneration, [.off, .x2],
-                       help: "MetalFX makes a frame between every two the game renders: twice the frames shown.") { $0.label }
-                picker("Frame-rate limit", "speedometer", \.frameCap, [20, 25, 30, 35, 40, 45, 60]) { "\($0) FPS" }
-                picker("Graphics API", "cpu", \.graphicsAPI, GraphicsAPI.allCases) { $0 == .metal4 ? "Metal 4" : "Metal 3" }
+            ForEach(checks) { StatusRow(check: $0) }
+            if model.engine == .vodka {
+                Divider()
+                ForEach(model.dependencies) { StatusRow(check: ReadinessCheck(ok: $0.ok, title: $0.name, detail: $0.detail)) }
             }
-        } right: {
-            Section("Picture") {
-                toggle("Scenery flicker fix", "tree", \.sceneryFix,
-                       help: "For distant trees and buildings that blink once a second (seen on M3 and M4 chips).")
-                toggle("Frame-rate counter", "gauge.with.needle", \.perfOverlay)
-            }
-            Section("Session") {
-                toggle("Build all pipelines before play", "flame", \.prewarm,
-                       help: "About 5 minutes once per WinMac version, lighting and output size. Far fewer stutters while driving.")
-                toggle("Keep Mac awake", "cup.and.saucer", \.keepAwake)
-            }
-        }
-    }
-
-    private var vodkaPerformance: some View {
-        TwoColumnForm {
-            Section {
-                Picker(selection: $model.preset) {
-                    ForEach(Preset.allCases) { Label($0.rawValue, systemImage: $0.symbol).tag($0) }
-                } label: {
-                    Label("Preset", systemImage: model.preset.symbol)
-                }
-            } footer: {
-                Text(model.preset.summary).foregroundStyle(.secondary)
-            }
-            Section("GPU") {
-                picker("Graphics API", "cpu", \.graphicsAPI, GraphicsAPI.allCases,
-                       help: "Metal 4 can stop presenting after GPU faults.") { $0.rawValue }
-                toggle("Async compute", "square.split.2x1", \.asyncCompute,
-                       help: "Runs the game's compute work on its own queue. Try Off if FPS stays low while the GPU is busy.")
-                toggle("Submit ahead (experimental)", "forward.end", \.submitAhead,
-                       help: "Hands frames to the GPU on a separate thread so the game does not wait for submission.")
-            }
-            Section("CPU") {
-                toggle("Thread QoS", "bolt.horizontal", \.threadQoS)
-                toggle("Frame thread priority", "arrow.up.circle", \.framePriority)
-                picker("Pipeline workers", "person.3", \.pipelineWorkers, ["", "low", "medium", "high", "max"]) {
-                    $0.isEmpty ? "Auto" : $0.capitalized
-                }
-            }
-        } right: {
-            Section("Shaders") {
-                toggle("Prewarm shaders before launch", "flame", \.prewarm,
-                       help: "Longer start, fewer stutters. Selective startup has caused multi-second freezes.")
-                toggle("Skip geometry that is not ready", "forward.frame", \.skipLateGeometry,
-                       help: "Draws without a model that is still compiling instead of waiting: fewer stalls, brief pop-in.")
-                toggle("Keep streamed textures", "square.stack.3d.down.right", \.streamedTextures)
-            }
-            Section("Session") {
-                toggle("Keep Mac awake", "cup.and.saucer", \.keepAwake)
-                toggle("Show FPS overlay at launch", "gauge.with.needle", \.perfOverlay,
-                       help: "⌘O cycles the overlay while playing: Details, Compact, Hide. fn F10 opens the game's settings menu.")
-                toggle("Apple Metal HUD", "chart.bar.doc.horizontal", \.metalHUD,
-                       help: "Apple's own overlay with GPU time, top right of the game.")
-            }
-            Section("Input and Audio") {
-                toggle("SDL controllers", "gamecontroller", \.sdlController)
-                toggle("Stereo audio", "speaker.wave.2", \.stereoAudio)
-            }
-        }
-    }
-
-    // MARK: Setup
-
-    private var setupPane: some View {
-        let mac = MachineInfo.current
-        return TwoColumnForm {
-            Section("This Mac") {
-                LabeledContent { Text(mac.chip) } label: { Label("Chip", systemImage: "cpu") }
-                LabeledContent { Text("\(mac.gpuLabel), \(mac.cpuLabel)") } label: { Label("Cores", systemImage: "square.grid.3x3") }
-                LabeledContent { Text("\(mac.memoryGB) GB") } label: { Label("Memory", systemImage: "memorychip") }
-                if let display = mac.display {
-                    LabeledContent { Text(display) } label: { Label("Display", systemImage: "display") }
-                }
-            }
-            Section("Runtime") {
-                Picker(selection: Binding(get: { model.engine }, set: { model.engine = $0; model.applyPreset(model.preset); model.saveSettings(); model.refreshStatusSilently() })) {
-                    ForEach(Engine.allCases) { Text($0.label).tag($0) }
-                } label: { Label("Engine", systemImage: "cpu.fill") }
-                ForEach(checks) { StatusRow(check: $0) }
-                if model.engine == .winmac {
+            HStack {
+                switch model.engine {
+                case .winmac:
                     Button(model.winmac.installed ? "Update WinMac" : "Install WinMac", systemImage: "arrow.down.circle") {
                         model.installWinMac()
                     }
-                    .disabled(model.isBusy || model.isRunning)
-                }
-            }
-        } right: {
-            if model.engine == .vodka { vodkaDependencies }
-            if model.isBusy {
-                Section {
-                    HStack {
-                        ProgressView().controlSize(.small)
-                        Text(model.taskLabel).foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private var vodkaDependencies: some View {
-            Section {
-                ForEach(model.dependencies) { dep in
-                    StatusRow(check: ReadinessCheck(ok: dep.ok, title: dep.name, detail: dep.detail))
-                }
-            } header: {
-                HStack {
-                    Text("Dependencies")
-                    Spacer()
-                    Text(model.missingDependencies.isEmpty ? "All ready" : "\(model.missingDependencies.count) missing")
-                        .foregroundStyle(model.missingDependencies.isEmpty ? Color.green : Color.orange)
-                }
-            }
-            Section {
-                HStack {
-                    Button("Fetch Dependencies", systemImage: "arrow.down.circle") { model.fetchDependencies() }
-                        .disabled(model.isBusy || model.isRunning)
+                    .buttonStyle(.borderedProminent)
+                case .vodka:
                     Button("Run Auto Setup", systemImage: "wand.and.stars") { model.autoSetup() }
                         .buttonStyle(.borderedProminent)
-                        .disabled(model.isBusy || model.isRunning || !model.forkReady)
-                    Spacer()
+                        .disabled(!model.forkReady)
+                    Button("Fetch Dependencies", systemImage: "arrow.down.circle") { model.fetchDependencies() }
                     Button("Run Probe", systemImage: "waveform.path.ecg") { model.runProbe() }
-                        .labelStyle(.iconOnly)
-                        .help("Test D3D12 and ray tracing without the game")
-                        .disabled(model.isBusy || model.isRunning)
-                    Button("Refresh", systemImage: "arrow.clockwise") {
-                        model.refreshStatus()
-                        model.setGame(model.gamePath)
-                        model.refreshStatusSilently()
-                    }
-                    .labelStyle(.iconOnly)
-                    .help("Refresh status")
+                case .sake:
+                    Button("Get WinMac Update", systemImage: "arrow.triangle.2.circlepath") { model.updateSakeEngine() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!model.winmac.installed)
+                }
+                Spacer()
+                Button("Refresh", systemImage: "arrow.clockwise") {
+                    model.setGame(model.gamePath)
+                    model.refreshStatus()
                 }
             }
+            .buttonStyle(QuietButtonStyle())
+            .disabled(busy)
+        }
+        .glassPanel(cornerRadius: 24)
+    }
+
+    private var gamePanel: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            PanelHeader("Game", symbol: "gamecontroller")
+            HStack(spacing: 14) {
+                if let exe = model.gameExecutable, let logo = GameIcon.logo(for: exe), let image = NSImage(contentsOf: logo) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .frame(width: 60, height: 60)
+                        .clipShape(.rect(cornerRadius: 14))
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(model.gameExecutable.map { GameIcon.displayName(for: $0) ?? $0.lastPathComponent } ?? "No game selected")
+                        .font(.headline)
+                    if !model.gamePath.isEmpty {
+                        Text(model.gamePath)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+            HStack {
+                Button("Choose…", systemImage: "folder") { model.chooseGame() }
+                Button("Find Automatically", systemImage: "magnifyingglass") { model.autoDetectGame() }
+                Button("Splash Pictures", systemImage: "photo.on.rectangle.angled") {
+                    try? FileManager.default.createDirectory(at: SplashArt.folder, withIntermediateDirectories: true)
+                    NSWorkspace.shared.open(SplashArt.folder)
+                }
+                .help("Pictures in this folder join the Home background the next time Sake opens.")
+            }
+            .buttonStyle(QuietButtonStyle())
+            .disabled(busy)
+        }
+        .glassPanel(cornerRadius: 24)
+    }
+
+    private var macPanel: some View {
+        let mac = MachineInfo.current
+        return VStack(alignment: .leading, spacing: 10) {
+            PanelHeader("This Mac", symbol: "laptopcomputer")
+            FactRow(title: "Chip", value: mac.chip)
+            FactRow(title: "Cores", value: "\(mac.gpuLabel), \(mac.cpuLabel)")
+            FactRow(title: "Memory", value: "\(mac.memoryGB) GB")
+            if let display = mac.display { FactRow(title: "Display", value: display) }
+        }
+        .glassPanel(cornerRadius: 24)
     }
 }
 
-// MARK: - Game options
+// MARK: - Log page
+
+struct LogPage: View {
+    @ObservedObject var model: LauncherModel
+    let fontSize: CGFloat
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Button("Summarize Last Play", systemImage: "chart.bar") { model.benchmarkLatest() }
+                Button("Export…", systemImage: "square.and.arrow.up") { model.exportDiagnostics() }
+                Button("Open Folder", systemImage: "folder") { model.openLogs() }
+                Spacer()
+                Button("Clear", systemImage: "trash") { model.log.clear() }
+            }
+            .buttonStyle(QuietButtonStyle())
+            LogView(store: model.log, fontSize: fontSize)
+                .background(.background.opacity(0.45))
+                .clipShape(.rect(cornerRadius: 24))
+                .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        }
+        .padding(.horizontal, 28)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+    }
+}
 
 // MARK: - Log
 
@@ -3391,6 +3466,8 @@ struct LogTextView: NSViewRepresentable {
             view.isIncrementalSearchingEnabled = true
             view.isRichText = false
             view.textContainerInset = NSSize(width: 14, height: 12)
+            view.drawsBackground = false
+            scroll.drawsBackground = false
         }
         return scroll
     }
@@ -3401,7 +3478,7 @@ struct LogTextView: NSViewRepresentable {
         let full = text as NSString
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular),
-            .foregroundColor: NSColor.secondaryLabelColor,
+            .foregroundColor: NSColor.labelColor,
         ]
         let atBottom = view.visibleRect.maxY >= view.bounds.maxY - 48
         if state.generation != generation || state.fontSize != fontSize || full.length < state.length {
@@ -3561,7 +3638,8 @@ struct SakeApp: App {
                                                          height: min(1080, screen.height - 24)))
         }
         .windowResizability(.contentMinSize)
-        .windowToolbarStyle(.unified)
+        .windowStyle(.hiddenTitleBar)
+        .windowBackgroundDragBehavior(.enabled)
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandMenu("Game") {
@@ -3590,6 +3668,10 @@ struct SakeApp: App {
 struct SakeMain {
     static func main() {
         let args = CommandLine.arguments
+        if args.contains("--check-tuner") {
+            TuneModel.check()
+            return print("tuner ok")
+        }
         if args.contains("--status") {
             let paths = RuntimePaths()
             let fm = FileManager.default
