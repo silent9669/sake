@@ -172,14 +172,19 @@ struct FactRow: View {
 
 struct PanelHeader<Trailing: View>: View {
     let title: String
-    let symbol: String
+    var symbol = ""
+    var engine: Engine?
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
         HStack {
-            Label(title, systemImage: symbol)
-                .font(.headline)
-                .symbolRenderingMode(.hierarchical)
+            Label {
+                Text(title)
+            } icon: {
+                if let engine { EngineIcon(engine: engine, size: 20) } else { Image(systemName: symbol) }
+            }
+            .font(.headline)
+            .symbolRenderingMode(.hierarchical)
             Spacer()
             trailing
         }

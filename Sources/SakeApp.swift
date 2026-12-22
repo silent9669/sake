@@ -256,19 +256,28 @@ enum Preset: String, CaseIterable, Identifiable {
 
 enum OutputSize: String, CaseIterable, Identifiable {
     case p720 = "720p"
+    case p936 = "936p"
     case p1080 = "1080p"
+    case p1440 = "1440p"
     case p4k = "4k"
     var id: String { rawValue }
+
+    /// The sizes the VODKA runtime takes.
+    static let vodka: [OutputSize] = [.p720, .p1080, .p4k]
+    /// WinMac's Series S profile stops at 1080p; its Series X profile goes on.
+    var needsSeriesX: Bool { size.height > 1080 }
 
     var size: (width: Int, height: Int) {
         switch self {
         case .p720: return (1280, 720)
+        case .p936: return (1664, 936)
         case .p1080: return (1920, 1080)
+        case .p1440: return (2560, 1440)
         case .p4k: return (3840, 2160)
         }
     }
 
-    var label: String { self == .p4k ? "4K" : rawValue }
+    var label: String { self == .p4k ? "4K" : self == .p1440 ? "1440p (2K)" : rawValue }
 }
 
 enum FSR4Mode: String, CaseIterable, Identifiable {
@@ -318,7 +327,7 @@ enum RenderScale: String, CaseIterable, Identifiable {
         if let v = Double(rawValue) { return v }
         switch output {
         case .p720: return 1.0
-        case .p1080: return 2.0 / 3.0
+        case .p936, .p1080, .p1440: return 2.0 / 3.0
         case .p4k: return 1.0 / 3.0
         }
     }
@@ -348,6 +357,22 @@ enum TextureDetailOption: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     var label: String { self == .standard ? "Default" : rawValue }
+}
+
+/// How many mip levels finer Sake's engine reads surface textures.
+enum SurfaceDetail: String, CaseIterable, Identifiable {
+    case standard = "0"
+    case high = "0.5"
+    case ultra = "1"
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .standard: return "Standard"
+        case .high: return "High"
+        case .ultra: return "Ultra"
+        }
+    }
 }
 
 enum DrawScaleOption: String, CaseIterable, Identifiable {
@@ -875,6 +900,7 @@ final class LauncherModel: ObservableObject {
     @Published var smoothMemory = true
     @Published var backgroundReap = true
     @Published var directDispatch = false
+    @Published var surfaceDetail: SurfaceDetail = .high
     @Published var gameMode = true
     @Published var frameCap: Int = 30
     @Published var frameGeneration: FrameGeneration = .off
@@ -894,6 +920,7 @@ final class LauncherModel: ObservableObject {
     @Published var fullscreen: Bool = false
     @Published var engine: Engine = .sake {
         didSet {
+            if !engine.isWinMac && !OutputSize.vodka.contains(output) { output = .p1080 }
             gameOptions.use(engine.isWinMac ? WinMac.settingsFile(title: "7952987A")
                 : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/vodka-macos/data/7952987A/settings.ini"))
         }
@@ -1045,7 +1072,7 @@ final class LauncherModel: ObservableObject {
         case .performance, .ultraPerformance: quality = "performance"
         }
         return [
-            ("output_size", output.rawValue), ("render_quality", quality), ("ray_tracing", rayTracing ? "on" : "off"),
+            ("output_size", output.rawValue), ("render_quality", quality), ("texture_detail", surfaceDetail.label.lowercased()), ("ray_tracing", rayTracing ? "on" : "off"),
             ("metal_api", graphicsAPI == .metal4 ? "metal4" : "metal3"),
             ("draw_distance", drawScale == .standard ? "" : drawScale.label),
             ("crowd_density", crowdDensity == .standard ? "" : crowdDensity.label),
@@ -1069,6 +1096,9 @@ final class LauncherModel: ObservableObject {
             case "performance": renderScale = .performance
             default: return false
             }
+        case "texture_detail":
+            guard let v = SurfaceDetail.allCases.first(where: { $0.label.lowercased() == value }) else { return false }
+            surfaceDetail = v
         case "ray_tracing": rayTracing = value == "on"
         case "metal_api": graphicsAPI = value == "metal4" ? .metal4 : .metal3
         case "draw_distance": guard let v = percent(DrawScaleOption.self) else { return false }; drawScale = v
@@ -1162,6 +1192,7 @@ final class LauncherModel: ObservableObject {
         smoothMemory = d.object(forKey: "smoothMemory") as? Bool ?? true
         backgroundReap = d.object(forKey: "backgroundReap") as? Bool ?? true
         directDispatch = d.bool(forKey: "directDispatch")
+        surfaceDetail = d.string(forKey: "surfaceDetail").flatMap(SurfaceDetail.init(rawValue:)) ?? .high
         gameMode = d.object(forKey: "gameMode") as? Bool ?? true
         frameCap = d.object(forKey: "frameCap") as? Int ?? 30
         frameGeneration = d.string(forKey: "frameGeneration").flatMap(FrameGeneration.init(rawValue:)) ?? .off
@@ -1217,6 +1248,7 @@ final class LauncherModel: ObservableObject {
         d.set(smoothMemory, forKey: "smoothMemory")
         d.set(backgroundReap, forKey: "backgroundReap")
         d.set(directDispatch, forKey: "directDispatch")
+        d.set(surfaceDetail.rawValue, forKey: "surfaceDetail")
         d.set(gameMode, forKey: "gameMode")
         d.set(frameCap, forKey: "frameCap")
         d.set(frameGeneration.rawValue, forKey: "frameGeneration")
@@ -1255,7 +1287,7 @@ final class LauncherModel: ObservableObject {
     func resetSettings() {
         let d = UserDefaults.standard
         for key in ["gamePath", "forkPath", "preset", "output", "vsync", "prewarm", "fsr4", "threadQoS",
-                    "keepAwake", "sceneryFix", "wireOverlay", "smoothMemory", "backgroundReap", "directDispatch", "gameMode", "frameCap", "perfOverlay", "frameGeneration", "textureDetail",
+                    "keepAwake", "sceneryFix", "wireOverlay", "smoothMemory", "backgroundReap", "directDispatch", "surfaceDetail", "gameMode", "frameCap", "perfOverlay", "frameGeneration", "textureDetail",
                     "drawScale", "crowdDensity", "trafficDensity", "graphicsAPI", "rayTracing",
                     "framePriority", "reducedPostFX", "renderScale", "asyncCompute", "submitAhead", "autoTune", "lastTune", "fullscreen", "metalHUD", "textureMemory", "lightTileFix", "skipLateGeometry", "pipelineWorkers", "streamedTextures",
                     "sdlController", "nativeHalf", "stereoAudio", "uiScale", "accent", "appearance",
@@ -1317,7 +1349,8 @@ final class LauncherModel: ObservableObject {
         if p == .recommended {
             let tier = MachineInfo.current.tier
             if tier != .high {
-                renderScale = .balanced
+                // On an M3 Pro, Quality takes 2 ms of a 45 ms frame more than Balanced, for a third more pixels.
+                renderScale = engine.isWinMac ? .quality : .balanced
                 reducedPostFX = true
             }
             // WinMac's own defaults are lighter than these (draw distance 70%, density 50%).
@@ -1333,7 +1366,7 @@ final class LauncherModel: ObservableObject {
     /// The window's start-up options by the name F10's Graphics page gives them.
     private static let launchKeys: [AnyKeyPath: String] = [
         \LauncherModel.output: "output_size", \LauncherModel.renderScale: "render_quality",
-        \LauncherModel.rayTracing: "ray_tracing", \LauncherModel.graphicsAPI: "metal_api",
+        \LauncherModel.surfaceDetail: "texture_detail", \LauncherModel.rayTracing: "ray_tracing", \LauncherModel.graphicsAPI: "metal_api",
         \LauncherModel.drawScale: "draw_distance", \LauncherModel.crowdDensity: "crowd_density",
         \LauncherModel.trafficDensity: "traffic_density", \LauncherModel.prewarm: "prepare_pipelines",
         \LauncherModel.sceneryFix: "scenery_fix",
@@ -1375,7 +1408,7 @@ final class LauncherModel: ObservableObject {
                             gameOptions.options.first { $0.key == key }.map { (key, $0.value) }
                         }),
                         directDispatch: directDispatch,
-                        extras: engine.isWinMac ? "\(wireOverlay)\(smoothMemory)\(backgroundReap)\(sceneryFix)" : nil)
+                        extras: engine.isWinMac ? "\(wireOverlay)\(smoothMemory)\(backgroundReap)\(sceneryFix)\(surfaceDetail.rawValue)" : nil)
     }
 
     func restore(_ s: SessionSettings) {
@@ -2351,14 +2384,19 @@ final class LauncherModel: ObservableObject {
         // Measured on Apple family 9 (M3, M4): frames over 100 ms 3.5 to 0, the longest 246 to 100 ms.
         if smoothMemory { env["WINMAC_DEPTH_TWIN_POOL"] = "1"; env["WINMAC_METAL_EVICT_IDLE_WRAPS"] = "1" }
         if backgroundReap { env["WINMAC_METAL_ASYNC_REAP"] = "1" }
+        if surfaceDetail != .standard { env["WINMAC_TEXTURE_DETAIL"] = surfaceDetail.rawValue }
         if directDispatch { env["WINMAC_METAL_DIRECT_INDIRECT_COMPUTE"] = "1" }
         env["RAYS"] = rayTracing ? "1" : "0"
         if rayTracing { env["RAYS_PLUS"] = "1" }
         env["WINMAC_OUTPUT"] = "\(output.size.width)x\(output.size.height)"
+        if output.needsSeriesX { env["WINMAC_CONSOLE"] = "series-x" }
+        // The engine's own default repeats pixels to fill the window, which looks blocky on a Retina display.
+        env["WINMAC_METAL_PRESENT_FILTER"] = "metalfx"
         // The window fills the screen at any output size (Sake Engine); the picture is scaled to it.
         env["WINMAC_WINDOW_FILL"] = "1"
         switch renderScale {
         case .auto, .balanced: break
+        // Above Quality the game's render memory is full: 77% and 100% both stop it at the start.
         case .native, .ultraQuality, .quality: env["WINMAC_UPSCALER_MODE"] = "quality"
         case .performance, .ultraPerformance: env["WINMAC_UPSCALER_MODE"] = "50%"
         }
@@ -3248,7 +3286,7 @@ struct SetupView: View {
         ScrollView {
             GlassEffectContainer(spacing: 16) {
                 VStack(spacing: 16) {
-                    HStack(spacing: 16) { ForEach(Engine.allCases) { engineCard($0) } }
+                    HStack(spacing: 16) { ForEach(Engine.allCases) { engineCard($0) } }.fixedSize(horizontal: false, vertical: true)
                     HStack(alignment: .top, spacing: 16) {
                         enginePanel
                         VStack(spacing: 16) {
@@ -3278,11 +3316,8 @@ struct SetupView: View {
             }
         } label: {
             HStack(alignment: .top, spacing: 14) {
-                Image(systemName: e.symbol)
-                    .font(.system(size: 24, weight: .semibold))
-                    .symbolRenderingMode(.hierarchical)
+                EngineIcon(engine: e, size: 38)
                     .foregroundStyle(.tint)
-                    .frame(width: 32)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(e.label).font(.title3.weight(.semibold))
                     Text(e.about)
@@ -3295,7 +3330,7 @@ struct SetupView: View {
                     .foregroundStyle(on ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
             }
             .padding(18)
-            .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: 104, maxHeight: .infinity, alignment: .topLeading)
             .contentShape(.rect(cornerRadius: 24))
         }
         .buttonStyle(.plain)
@@ -3306,7 +3341,7 @@ struct SetupView: View {
 
     private var enginePanel: some View {
         VStack(alignment: .leading, spacing: 14) {
-            PanelHeader(title: model.engine.label, symbol: model.engine.symbol) {
+            PanelHeader(title: model.engine.label, engine: model.engine) {
                 if model.isBusy {
                     ProgressView().controlSize(.small)
                     Text(model.taskLabel).foregroundStyle(.secondary)

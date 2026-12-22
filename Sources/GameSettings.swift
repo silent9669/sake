@@ -26,7 +26,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 /// Options Sake passes at launch, next to the game's own options from settings.ini.
 enum LaunchSetting: String {
     case upscaler, renderScale, frameCap, vsync, frameGeneration
-    case rayTracing, textureDetail, textureMemory, drawScale, crowd, traffic, postFX
+    case rayTracing, surfaceDetail, textureDetail, textureMemory, drawScale, crowd, traffic, postFX
     case output, fullscreen, overlay, metalHUD, controllers, stereo, lightTileFix, nativeHalf
     case metalAPI, prewarm, gameMode, keepAwake, sceneryFix, wires, smoothMemory, reap, directDispatch
     case asyncCompute, submitAhead, threadQoS, framePriority, workers, skipLate, streamed
@@ -39,6 +39,7 @@ enum LaunchSetting: String {
         case .vsync: return "VSync"
         case .frameGeneration: return "Frame generation"
         case .rayTracing: return "Ray tracing"
+        case .surfaceDetail: return "Texture detail"
         case .textureDetail: return "Texture quality"
         case .textureMemory: return "Texture memory"
         case .drawScale: return "Draw distance"
@@ -75,7 +76,7 @@ enum LaunchSetting: String {
     func about(winmac: Bool) -> String {
         switch self {
         case .upscaler: return "MetalFX rebuilds a sharp picture from fewer pixels. FSR 4 needs its hook installed."
-        case .renderScale where winmac: return "How many pixels the game draws before MetalFX scales them to the output size. On an M3 Pro a frame took the same time at 1120 × 624 and at 736 × 416, because lighting and geometry fill the frame, not pixels. Raise it for a sharper picture, and lower it only if your own sessions show a gain."
+        case .renderScale where winmac: return "How many pixels the game draws before MetalFX scales them to the output size. Lighting and geometry fill most of a frame, not pixels: on an M3 Pro, Quality took 45 ms and Balanced 43. Quality is the sharpest the game has memory for."
         case .renderScale: return "How many pixels the game draws before upscaling. Lower is faster when the GPU is the limit, and softer."
         case .frameCap: return "The most frames the game renders each second. A steady lower limit feels smoother than a higher one that keeps dropping. With frame generation on, the screen shows twice this rate."
         case .vsync: return "Waits for the display before showing a frame, so the picture does not tear."
@@ -83,6 +84,7 @@ enum LaunchSetting: String {
         case .frameGeneration: return "Adds generated frames between real ones. It has caused GPU hangs on this runtime, so leave it off."
         case .rayTracing where winmac: return "Lamps, headlights and sky light the scene with traced rays. It is likely the heaviest setting. Off uses an even fill light, so nights and interiors look flatter. Changing it builds pipelines again on the next launch."
         case .rayTracing: return "Always on with VODKA: without it the game skips its lighting and goes dark."
+        case .surfaceDetail: return "How fine the textures on roads, walls and clothes are read. The game picks them for its small render size, so they look soft once upscaled. High corrects that and sharpens slanted ground. Ultra goes further and can shimmer in motion."
         case .textureDetail: return "Each step down halves the resolution of streamed textures."
         case .textureMemory: return "Keeps more sharp texture levels in memory. Costs memory, not GPU time."
         case .drawScale where winmac: return "How far away objects and grass keep full detail. Default is 70% of the game's own distance, so 75% and up draw more than Default. Shorter distances help most in the open city and while driving fast."
@@ -92,6 +94,7 @@ enum LaunchSetting: String {
         case .traffic where winmac: return "How many cars drive and park. Default is 50% of the game's own number. Fewer cars also mean fewer headlights to light and less to stream while driving."
         case .traffic: return "Fewer moving and parked vehicles take load off the CPU and GPU in busy areas."
         case .postFX: return "Blur outside the camera's focus, mostly in cutscenes, and shimmer above hot surfaces. Off is a small saving and a clearer picture."
+        case .output where winmac: return "The size of the finished picture; MetalFX then scales it to your window. It changes on the next launch. 1440p and 4K switch the game to its Series X profile, which is much heavier."
         case .output: return "The size of the finished picture. The window fills the screen at any size, so 1080p stays sharp enough for most displays."
         case .fullscreen: return "Starts borderless fullscreen. Option-Return switches while you play."
         case .overlay: return "Sake's FPS overlay. ⌘O cycles Details, Compact and Hide while you play."
@@ -124,7 +127,7 @@ enum LaunchSetting: String {
     func standard(winmac: Bool) -> String {
         switch self {
         case .upscaler: return "MetalFX"
-        case .renderScale: return winmac ? "Balanced" : "Auto"
+        case .renderScale: return winmac ? "Quality" : "Auto"
         case .frameCap: return "30 FPS"
         case .frameGeneration where winmac: return "2×"
         case .metalAPI: return winmac ? "Metal 4" : "Metal 3"
@@ -134,6 +137,7 @@ enum LaunchSetting: String {
              .directDispatch, .submitAhead, .skipLate, .streamed: return "Off"
         case .drawScale where winmac: return "70%"
         case .crowd where winmac, .traffic where winmac: return "50%"
+        case .surfaceDetail: return "High"
         case .textureDetail, .textureMemory, .drawScale, .crowd, .traffic: return "Default"
         case .workers: return "Auto"
         case .output: return "1080p"
@@ -164,7 +168,7 @@ enum LaunchSetting: String {
     static let vodkaOnly: Set<LaunchSetting> = [.controllers, .metalHUD, .nativeHalf, .lightTileFix, .vsync, .textureMemory,
         .textureDetail, .fullscreen, .stereo, .upscaler, .asyncCompute, .submitAhead, .threadQoS, .framePriority, .workers,
         .skipLate, .streamed]
-    static let winmacOnly: Set<LaunchSetting> = [.rayTracing, .sceneryFix, .wires, .smoothMemory, .reap, .directDispatch]
+    static let winmacOnly: Set<LaunchSetting> = [.surfaceDetail, .rayTracing, .sceneryFix, .wires, .smoothMemory, .reap, .directDispatch]
 }
 
 enum SettingItem: Hashable {
@@ -202,7 +206,7 @@ enum SettingsCatalog {
             ]
         case .picture:
             return [
-                SettingGroup(title: "Sharpness", items: [.launch(.upscaler), .launch(.renderScale), .game("upscaler"),
+                SettingGroup(title: "Sharpness", items: [.launch(.upscaler), .launch(.renderScale), .launch(.surfaceDetail), .game("upscaler"),
                                                          .game("upscaler_sharpening"), .game("present_filter"),
                                                          .launch(.textureDetail), .launch(.textureMemory)]),
                 SettingGroup(title: "Fixes", items: [.launch(.sceneryFix), .launch(.wires), .game("rain_fix")]),
@@ -536,6 +540,7 @@ struct GameSettingsView: View {
     }
 
     private func available(_ item: SettingItem) -> Bool {
+        if item == .launch(.surfaceDetail), model.engine != .sake { return false }
         if case .launch(let s) = item { return !(winmac ? LaunchSetting.vodkaOnly : LaunchSetting.winmacOnly).contains(s) }
         guard case .game(let key) = item else { return true }
         return store.options.contains { $0.key == key }
@@ -592,6 +597,7 @@ struct GameSettingsView: View {
         case .vsync: toggle(\.vsync)
         case .frameGeneration: stepper(winmac ? [.off, .x2] : FrameGeneration.allCases, \.frameGeneration) { $0.label }
         case .rayTracing: toggle(\.rayTracing)
+        case .surfaceDetail: stepper(SurfaceDetail.allCases, \.surfaceDetail) { $0.label }
         case .textureDetail: stepper(TextureDetailOption.allCases, \.textureDetail) { $0.label }
         case .textureMemory:
             stepper(["", "1024", "2048", "4096"], \.textureMemory) { $0.isEmpty ? "Auto" : "\((Int($0) ?? 0) / 1024) GB" }
@@ -602,7 +608,7 @@ struct GameSettingsView: View {
             Toggle("", isOn: Binding(get: { !model.reducedPostFX }, set: { model.setOption(\.reducedPostFX, !$0) }))
                 .labelsHidden()
                 .toggleStyle(.switch)
-        case .output: stepper(OutputSize.allCases, \.output) { $0.label }
+        case .output: stepper(winmac ? OutputSize.allCases : OutputSize.vodka, \.output) { $0.label }
         case .fullscreen: toggle(\.fullscreen)
         case .overlay: toggle(\.perfOverlay)
         case .metalHUD: toggle(\.metalHUD)

@@ -15,14 +15,6 @@ enum Engine: String, CaseIterable, Identifiable {
         }
     }
 
-    var symbol: String {
-        switch self {
-        case .sake: return "bolt.horizontal.circle"
-        case .winmac: return "shippingbox"
-        case .vodka: return "square.stack.3d.up"
-        }
-    }
-
     var about: String {
         switch self {
         case .sake: return "Sake's own engine, built on WinMac, with crash fixes, an in-game Graphics tab and speed options."
