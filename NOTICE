@@ -1,3 +1,9 @@
+Sake Engine
+Sake Engine is a modified version of WinMac (https://github.com/sahib453/WinMac), changed by silent9669 from
+20 December 2026 on. It adds the in-game Graphics tab, Exit Game, launcher signals and crash fixes; the git history
+lists every change. Like WinMac it is free software under the GNU General Public License, version 3 or later. The
+translation layer itself is the work of the WinMac contributors and the projects named below.
+
 WinMac
 Copyright (C) 2026 WinMac contributors
 

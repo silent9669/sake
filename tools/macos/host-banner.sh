@@ -54,4 +54,5 @@ if [ -n "$mem_gb" ]; then
 fi
 host="${host:-unknown host}"
 
-printf 'winmac: %s | %s | %s\n' "$ver" "$os" "$host"
+engine=$(cat "$repo/sake-engine-version.txt" 2>/dev/null || echo unknown)
+printf 'Sake Engine %s (from WinMac %s) | %s | %s\n' "$engine" "$ver" "$os" "$host"

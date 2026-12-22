@@ -1,3 +1,8 @@
+# Sake Engine
+
+The engine of the Sake launcher: a modified version of [WinMac](https://github.com/sahib453/WinMac) (GPL-3.0), by its
+contributors. What Sake changed is in the git history and in NOTICE. WinMac's own README follows.
+
 # WinMac
 
 ![WinMac: a program window above the layers WinMac, Wine with D3DMetal, Metal and Apple Silicon](docs/images/banner.svg)

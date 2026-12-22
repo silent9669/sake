@@ -163,7 +163,7 @@ pub fn log_crashes_to(file: std::path::PathBuf) {
             winmac_core::logging::flush();
             print(info);
             append_to_log(&format!(
-                "WinMac: panic on thread {:?}: {info}\n{}",
+                "Sake Engine: panic on thread {:?}: {info}\n{}",
                 std::thread::current().name().unwrap_or("?"),
                 report_end()
             ));
@@ -1082,7 +1082,7 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         let mut head = Text::<512>::new();
         let _ = writeln!(
             head,
-            "WinMac: {what} {:#010x} at {:#x} (rsp {:#x}, process {}, primary {:#010x})",
+            "Sake Engine: {what} {:#010x} at {:#x} (rsp {:#x}, process {}, primary {:#010x})",
             code as u32,
             at,
             context.Rsp,
@@ -1117,7 +1117,7 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         text.push('\n');
     };
     line(format!(
-        "WinMac: {what} {:#010x} at {}{detail}",
+        "Sake Engine: {what} {:#010x} at {}{detail}",
         code as u32,
         locate(at)
     ));

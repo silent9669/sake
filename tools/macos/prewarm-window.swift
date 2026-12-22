@@ -34,7 +34,7 @@ final class Prewarm: NSObject, NSApplicationDelegate, NSWindowDelegate {
         self.file = file
         self.parent = parent
         super.init()
-        panel.title = "WinMac • Shader pack"
+        panel.title = "Sake • Shader pack"
         panel.delegate = self
         panel.isReleasedWhenClosed = false
         let content = panel.contentView!
@@ -75,7 +75,7 @@ final class Prewarm: NSObject, NSApplicationDelegate, NSWindowDelegate {
         isPipelines = true
         stageStart = Date()
         hasDeterminateProgress = false
-        panel.title = "WinMac • Metal pipelines"
+        panel.title = "Sake • Metal pipelines"
         panel.level = .floating
         if totalSteps > 1 {
             stage.stringValue = "Building Metal pipelines (2/\(totalSteps))"
@@ -111,7 +111,7 @@ final class Prewarm: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if line == "WINMAC_STAGE shaders" {
             stageStart = Date()
             hasDeterminateProgress = false
-            panel.title = "WinMac • Shader pack"
+            panel.title = "Sake • Shader pack"
             panel.level = .floating
             stage.stringValue = totalSteps > 1 ? "Translating shaders (1/\(totalSteps))" : "Processing shader pack"
             percent.stringValue = "0:00"

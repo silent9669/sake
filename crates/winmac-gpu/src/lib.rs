@@ -74,8 +74,10 @@ fn named(name: Option<&str>) -> Option<String> {
         .then(|| name.to_owned())
 }
 
+const NAME: &str = concat!("Sake Engine ", include_str!("../../../sake-engine-version.txt"));
+
 fn title_with(revision: Option<&str>) -> String {
-    let name = concat!("WinMac v", env!("CARGO_PKG_VERSION"));
+    let name = NAME.trim_end();
     match revision.map(str::trim) {
         Some(r) if !r.is_empty() && r.len() <= 64 && r.chars().all(|c| c.is_ascii_graphic() || c == ' ') => {
             format!("{name} | {r}")
@@ -88,7 +90,7 @@ fn title_with(revision: Option<&str>) -> String {
 mod window_title_tests {
     #[test]
     fn revision_is_appended_only_when_sensible() {
-        let name = concat!("WinMac v", env!("CARGO_PKG_VERSION"));
+        let name = super::NAME.trim_end();
         assert_eq!(super::title_with(Some("d37a664 (main)")), format!("{name} | d37a664 (main)"));
         assert_eq!(super::title_with(None), name);
         assert_eq!(super::title_with(Some("  ")), name);
