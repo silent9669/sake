@@ -5371,6 +5371,32 @@ pub(crate) mod tests {
         title_memory_remapped(alias_c, PAGE);
     }
 
+    /// A block whose guard ends while a Metal buffer is made over it stays
+    /// writable after: put back read-only, no guard would own it, and the
+    /// title's next write there would end the process.
+    #[test]
+    fn a_guard_that_ends_during_a_wrap_leaves_its_block_writable() {
+        let base = pool(3);
+        let kept = track(base, PAGE, false).expect("tracked");
+        let gone = track(base + PAGE, PAGE, false).expect("tracked");
+        assert_eq!(kept.take(base, base + PAGE), [(base, base + PAGE)]);
+        assert_eq!(gone.take(base + PAGE, base + 2 * PAGE), [(base + PAGE, base + 2 * PAGE)]);
+        assert!(read_only(base) && read_only(base + PAGE));
+        crate::metal::memory::while_writable(base, 3 * PAGE, || {
+            assert!(writable(base) && writable(base + PAGE));
+            drop(gone);
+            // SAFETY: a block of the pool.
+            unsafe { ((base + 8) as *mut u32).write_volatile(7) };
+        });
+        for page in base / PAGE..base / PAGE + 3 {
+            assert!(writable(page * PAGE) || guards().protected.contains(&page), "a read-only block no guard owns");
+        }
+        // The write made meanwhile is seen, and the block is guarded again.
+        assert_eq!(kept.take(base, base + PAGE), [(base, base + PAGE)]);
+        assert!(read_only(base));
+        drop(kept);
+    }
+
     #[test]
     fn page_bits_operations_and_boundaries() {
         let mut bits = PageBits::new();

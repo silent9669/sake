@@ -1779,9 +1779,17 @@ fn wrap_range(m: &super::Metal, at: usize, len: usize, who: usize, lazy: bool) {
 /// temporarily writable so Metal maps the pages read-write in the GPU MMU
 /// even when the write watch currently guards them read-only.
 fn wrap_writable(m: &super::Metal, at: usize, len: usize, lazy: bool) -> Option<super::Wrapped> {
+    while_writable(at, len, || if lazy { m.wrap_deferred(at as *const u8, len) } else { m.wrap(at as *const u8, len) })
+}
+
+/// Runs `f` with every page of title memory `[at, at + len)` writable.
+pub(crate) fn while_writable<T>(at: usize, len: usize, f: impl FnOnce() -> T) -> T {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualProtect, VirtualQuery,
     };
+    // The watch opens its own blocks and leaves them alone until this ends. Put back read-only below, a block whose
+    // guard ended meanwhile was read-only with no guard to open it, and the title's next write there was a crash.
+    let _open = crate::watch::writing(at, len);
     let end = at.saturating_add(len);
     let mut changed = Vec::new();
     let mut here = at;
@@ -1801,7 +1809,7 @@ fn wrap_writable(m: &super::Metal, at: usize, len: usize, lazy: bool) -> Option<
         }
         here = region_end.max(here + 1);
     }
-    let made = if lazy { m.wrap_deferred(at as *const u8, len) } else { m.wrap(at as *const u8, len) };
+    let made = f();
     for (from, bytes, old) in changed {
         let mut was = 0;
         // SAFETY: as above.
