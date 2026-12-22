@@ -23,7 +23,8 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 a = next(x for x in d["assets"] if x["name"].endswith("-macOS-arm64.zip"))
 print(d["tag_name"], a["browser_download_url"], a["digest"].split(":")[1])' "$work/release.json")
-    have=$(git show upstream:Cargo.toml | awk -F'"' '/^version = "/ {print $2; exit}')
+    # What the engine has, not what `upstream` has: an update that failed left its release there.
+    have=$(git show HEAD:Cargo.toml | awk -F'"' '/^version = "/ {print $2; exit}')
     if [ "$tag" = "v$have" ]; then echo "Sake Engine already has WinMac $tag, the newest."; exit 0; fi
     echo "Downloading WinMac $tag..."
     curl -fsSL -o "$work/release.zip" "$url"
