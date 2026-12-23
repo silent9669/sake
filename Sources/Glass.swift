@@ -325,7 +325,7 @@ struct HomeView: View {
             }
             Menu {
                 Picker("Preset", selection: $model.preset) {
-                    ForEach(Preset.allCases) { Label($0.rawValue, systemImage: $0.symbol).tag($0) }
+                    ForEach(Preset.choices(winmac: model.engine.isWinMac)) { Label($0.rawValue, systemImage: $0.symbol).tag($0) }
                 }
                 .pickerStyle(.inline)
             } label: { menuLabel(model.preset.rawValue, model.preset.symbol) }

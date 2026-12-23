@@ -31,6 +31,8 @@ Game files are not included. Sake never downloads them.
 
 These work with the Sake and WinMac engines unless noted.
 
+- **Presets**: For This Mac picks resolution and render scale from your GPU and your own sessions, and again before each
+  Play. Best Picture is 2K Quality, Balanced is 2K Balanced, Max FPS turns ray tracing off and draws less.
 - **Resolution**: 720p, 936p, 1080p, 2K and 4K. Above 1080p the game draws the same pixels and MetalFX scales them further,
   so 2K took only about 4 ms more a frame than 1080p on an M3 Pro.
 - **Render scale**: Performance, Balanced or Quality.

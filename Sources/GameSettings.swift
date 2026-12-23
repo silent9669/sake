@@ -363,7 +363,7 @@ struct GameSettingsView: View {
             .glassEffect(.regular, in: .capsule)
             Menu {
                 Picker("Preset", selection: $model.preset) {
-                    ForEach(Preset.allCases) { Label($0.rawValue, systemImage: $0.symbol).tag($0) }
+                    ForEach(Preset.choices(winmac: winmac)) { Label($0.rawValue, systemImage: $0.symbol).tag($0) }
                 }
                 .pickerStyle(.inline)
                 Divider()

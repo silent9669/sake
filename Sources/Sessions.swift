@@ -476,35 +476,74 @@ extension SessionSettings {
 /// (ridge regression on the logarithm of frame time). It starts from typical values and moves toward this Mac's own as
 /// sessions add up, so sessions that differ in several settings count too, and one odd run cannot swing it.
 struct TuneModel {
-    /// Pixels, draw distance, crowds and traffic, post-processing, ray tracing, bounded dispatches, shadows, grass.
-    private static func features(_ s: SessionSettings) -> [Double] {
+    let winmac: Bool
+
+    /// Pixels drawn, scaling above 1080p, draw distance, crowds and traffic, post-processing, ray tracing, bounded dispatches, shadows, grass.
+    private static func features(_ s: SessionSettings, winmac: Bool) -> [Double] {
         let value = { (raw: String) in Double(raw) ?? 1 }
         let size = Double((OutputSize(rawValue: s.output) ?? .p1080).size.width) / 1920
-        return [pow(s.scale * size, 2), value(s.drawScale), (value(s.crowdDensity) + value(s.trafficDensity)) / 2,
+        // In units of 960 x 540. Above 1080p WinMac's engines draw no more, they scale further.
+        let drawn = pow(s.scale * (winmac ? min(size, 1) : size) * 2, 2)
+        return [drawn, winmac ? max(log2(size), 0) : 0, value(s.drawScale), (value(s.crowdDensity) + value(s.trafficDensity)) / 2,
                 s.reducedPostFX ? 0 : 1, s.rayTracing ? 1 : 0, s.directDispatch == true ? 0 : 1,
                 s.gameOptions?["grass_lod"] == "0.5" ? 0 : 1,
                 TuneStep.shadowKeys.contains { s.gameOptions?[$0] == "low" } ? 0 : 1]
     }
 
-    /// Starting guesses. An M3 Pro measured no cost for 2.25 times the pixels and nearly none for draw distance; what
-    /// ray tracing costs on WinMac's engines is not measured yet.
-    private static let typical = [0.05, 0.08, 0.04, 0.01, 0.22, 0.04, 0.04, 0.05]
+    /// Starting guesses, from an M3 Pro: in a heavy scene Quality took 68 ms a frame and Performance 55, in a light one
+    /// the pixels hardly counted; 2K took 4 ms of 80 more than 1080p.
+    private static let typical = [0.2, 0.12, 0.08, 0.04, 0.01, 0.22, 0.04, 0.04, 0.05]
 
     private(set) var effect = Self.typical
     private(set) var sessions = 0
     /// Which settings this Mac's sessions have tried both ways; the others still use typical values.
     private(set) var measured = [Bool](repeating: false, count: Self.typical.count)
 
-    init(from reports: [SessionReport], winmac: Bool) {
-        // Capped sessions hide what the GPU could do, crashes end early, VODKA without ray tracing skips its lighting.
-        let usable = reports.filter {
+    /// Capped sessions hide what the GPU could do, crashes end early, VODKA without ray tracing skips its lighting.
+    private static func usable(_ reports: [SessionReport], winmac: Bool) -> [SessionReport] {
+        reports.filter {
             guard $0.winmac == winmac, let s = $0.settings else { return false }
             return (winmac || s.rayTracing) && !$0.crashed && !$0.gpuHang && $0.gameplaySeconds >= 120
                 && $0.realFPS < Double(s.frameCap) * 0.95
         }
+    }
+
+    /// Rendered FPS to expect of `s` here: from the last five sessions, longer ones counting more, each carried over to
+    /// `s`. A Mac with none yet is put on the scale of the M3 Pro these were measured on.
+    func expectedFPS(_ s: SessionSettings, reports: [SessionReport], machine: MachineInfo = .current) -> Double {
+        let recent = Self.usable(reports, winmac: winmac).sorted { $0.date > $1.date }.prefix(5)
+        guard !recent.isEmpty else {
+            var measured = s
+            (measured.output, measured.renderScale, measured.drawScale) = ("1080p", RenderScale.quality.rawValue, "0.7")
+            (measured.crowdDensity, measured.trafficDensity, measured.rayTracing) = ("0.5", "0.5", true)
+            return 18.4 * machine.gpuScore / 24.3 * gain(measured, s)
+        }
+        let weights = recent.map { min(Double($0.gameplaySeconds) / 600, 1) }
+        let logs = zip(recent, weights).map { log($0.realFPS * gain($0.settings!, s)) * $1 }
+        return exp(logs.reduce(0, +) / weights.reduce(0, +))
+    }
+
+    /// Sharpest first; the last is for Macs that hold none of the others.
+    static let ladder: [(output: OutputSize, scale: RenderScale)] = [
+        (.p1440, .quality), (.p1440, .balanced), (.p1080, .balanced), (.p1440, .performance), (.p1080, .performance),
+    ]
+    /// A 46-minute session that averaged 18.4 rendered frames (37 shown) had a low of 27 shown and played well.
+    static let smooth = 18.0
+
+    func pick(from s: SessionSettings, reports: [SessionReport], machine: MachineInfo = .current) -> (output: OutputSize, scale: RenderScale) {
+        Self.ladder.first { step in
+            var t = s
+            (t.output, t.renderScale) = (step.output.rawValue, step.scale.rawValue)
+            return expectedFPS(t, reports: reports, machine: machine) >= Self.smooth
+        } ?? Self.ladder.last!
+    }
+
+    init(from reports: [SessionReport], winmac: Bool) {
+        self.winmac = winmac
+        let usable = Self.usable(reports, winmac: winmac)
         sessions = usable.count
         guard usable.count > 1 else { return }
-        let tried = usable.map { Self.features($0.settings!) }
+        let tried = usable.map { Self.features($0.settings!, winmac: winmac) }
         measured = tried[0].indices.map { i in Set(tried.map { ($0[i] * 100).rounded() }).count > 1 }
         let n = Self.typical.count
         // Identical runs differ by about 7%; an effect is within about 0.1 of its typical value.
@@ -512,7 +551,7 @@ struct TuneModel {
         var a = [[Double]](repeating: [Double](repeating: 0, count: n + 2), count: n + 1)
         for i in 0..<n { a[i][i] = prior; a[i][n + 1] = prior * Self.typical[i] }
         for r in usable {
-            let x = Self.features(r.settings!) + [1], y = log(1 / r.realFPS)
+            let x = Self.features(r.settings!, winmac: winmac) + [1], y = log(1 / r.realFPS)
             let weight = min(Double(r.gameplaySeconds) / 600, 1)
             for i in 0...n {
                 for j in 0...n { a[i][j] += weight * x[i] * x[j] }
@@ -548,19 +587,26 @@ struct TuneModel {
         let model = TuneModel(from: runs, winmac: true)
         let rays = model.gain(runs[0].settings!, runs[2].settings!), pixels = model.gain(runs[0].settings!, runs[1].settings!)
         precondition(abs(rays - 1.5) < 0.05, "ray tracing \(rays)")
-        precondition(abs(pixels - 1) < 0.02, "pixels \(pixels)")
+        precondition(abs(pixels - 1) < 0.05, "pixels \(pixels)")
         precondition(model.knows(runs[0].settings!, runs[2].settings!))
         precondition(TuneModel(from: runs, winmac: false).sessions == 0)
+        // The pick goes down as the sessions get slower, and to the ends of the ladder at the extremes.
+        let places = [30.0, 18, 16, 8].map { fps -> Int in
+            let past = [session(0, scale: "0.66666667", rays: true, fps: fps)]
+            let step = TuneModel(from: past, winmac: true).pick(from: past[0].settings!, reports: past)
+            return ladder.firstIndex { $0 == step }!
+        }
+        precondition(places == places.sorted() && places.first == 0 && places.last == ladder.count - 1, "picks \(places)")
     }
 
     /// Whether every setting that differs between `a` and `b` was tried both ways here.
     func knows(_ a: SessionSettings, _ b: SessionSettings) -> Bool {
-        zip(measured, zip(Self.features(a), Self.features(b))).allSatisfy { $0 || $1.0 == $1.1 }
+        zip(measured, zip(Self.features(a, winmac: winmac), Self.features(b, winmac: winmac))).allSatisfy { $0 || $1.0 == $1.1 }
     }
 
     /// Expected frame-rate ratio from settings `a` to `b`.
     func gain(_ a: SessionSettings, _ b: SessionSettings, gpuLimited: Bool = true) -> Double {
-        let change = zip(effect, zip(Self.features(a), Self.features(b))).map { $0 * ($1.0 - $1.1) }.reduce(0, +)
+        let change = zip(effect, zip(Self.features(a, winmac: winmac), Self.features(b, winmac: winmac))).map { $0 * ($1.0 - $1.1) }.reduce(0, +)
         return exp(gpuLimited ? change : change * 0.4)
     }
 }

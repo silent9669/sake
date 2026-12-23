@@ -215,6 +215,7 @@ func shellQuoted(_ value: String) -> String {
 
 enum Preset: String, CaseIterable, Identifiable {
     case recommended = "For This Mac"
+    case picture = "Best Picture"
     case balanced = "Balanced"
     case performance = "Max FPS"
     case fastStart = "Fast Launch"
@@ -226,6 +227,7 @@ enum Preset: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .recommended: return "laptopcomputer"
+        case .picture: return "photo"
         case .balanced: return "scalemass"
         case .performance: return "hare"
         case .fastStart: return "bolt"
@@ -234,22 +236,18 @@ enum Preset: String, CaseIterable, Identifiable {
         }
     }
 
+    /// The presets that differ on the engine: Best Picture is WinMac's 2K, FSR 4 is VODKA's.
+    static func choices(winmac: Bool) -> [Preset] { allCases.filter { $0 != (winmac ? .fsr4 : .picture) } }
+
     var summary: String {
         switch self {
-        case .recommended:
-            let m = MachineInfo.current
-            let picks: String
-            switch m.tier {
-            case .high: picks = "ray tracing on, full detail"
-            case .mid: picks = "ray tracing on, Balanced render scale, depth of field and heat haze off"
-            case .entry: picks = "ray tracing on, Balanced render scale, 75% draw distance and density, depth of field and heat haze off"
-            }
-            return "Tuned for \(m.chip) with a \(m.gpuLabel): 1080p, 30 FPS, Metal 3, full prewarm, \(picks)."
-        case .balanced: return "Series S, 720p -> 1080p, Metal 3, VSync, full prewarm, 30 FPS cap. Stable defaults."
-        case .performance: return "Ray tracing off, shorter draw distance, fewer people and cars, depth of field and heat haze off, 60 FPS cap."
-        case .fastStart: return "Series S, 720p -> 1080p, Metal 3, VSync, selective prewarm. Faster launch, more first-use stutter in game."
-        case .fsr4: return "Series S, 720p -> 1080p, Metal 3, VSync, FSR 4 Full RG upscaling, full prewarm."
-        case .custom: return "Manual settings."
+        case .recommended: return "The sharpest picture your Mac can keep smooth, from its GPU and your own sessions. It is worked out again before each Play."
+        case .picture: return "2K at Quality."
+        case .balanced: return "A steady picture and frame rate."
+        case .performance: return "Fewer pixels, no ray tracing, shorter draw distance, fewer people and cars."
+        case .fastStart: return "Starts sooner, with more stutters the first time you see things."
+        case .fsr4: return "FSR 4 upscaling instead of MetalFX."
+        case .custom: return "Your own settings."
         }
     }
 }
@@ -1303,7 +1301,7 @@ final class LauncherModel: ObservableObject {
     func applyPreset(_ p: Preset) {
         guard p != .custom else { return }
         switch p {
-        case .recommended, .balanced:
+        case .recommended, .picture, .balanced:
             output = .p1080; vsync = true; prewarm = true; fsr4 = .off; frameCap = 30
         case .performance:
             output = .p720; vsync = false; prewarm = false; fsr4 = .off; frameCap = 60
@@ -1337,23 +1335,26 @@ final class LauncherModel: ObservableObject {
             if engine.isWinMac {
                 output = .p1080
                 prewarm = true
-                // A frame here costs the same at 1120x624 and 736x416: fewer pixels only soften the picture.
-                renderScale = .balanced
+                renderScale = .performance
                 rayTracing = false
                 drawScale = .p50
                 crowdDensity = .p25
                 trafficDensity = .p25
             }
         }
-        if p == .recommended {
+        if p == .picture { output = .p1440; renderScale = .quality; reducedPostFX = true }
+        if p == .balanced && engine.isWinMac { output = .p1440; renderScale = .balanced; reducedPostFX = true }
+        if p == .recommended && engine.isWinMac {
+            reducedPostFX = true
+            let reports = sessions.reports
+            (output, renderScale) = TuneModel(from: reports, winmac: true).pick(from: settingsSnapshot, reports: reports)
+        } else if p == .recommended {
             let tier = MachineInfo.current.tier
             if tier != .high {
-                // On an M3 Pro, Quality takes 2 ms of a 45 ms frame more than Balanced, for a third more pixels.
-                renderScale = engine.isWinMac ? .quality : .balanced
+                renderScale = .balanced
                 reducedPostFX = true
             }
-            // WinMac's own defaults are lighter than these (draw distance 70%, density 50%).
-            if tier == .entry && !engine.isWinMac {
+            if tier == .entry {
                 drawScale = .p75
                 crowdDensity = .p75
                 trafficDensity = .p75
@@ -2448,6 +2449,7 @@ final class LauncherModel: ObservableObject {
             return
         }
         absorbWinMacLaunchChoices()
+        if preset == .recommended { applyPreset(.recommended) }
         saveSettings()
         if !winmac.patched, let patch = Bundle.main.url(forResource: "exit_game", withExtension: "rs") {
             do {
