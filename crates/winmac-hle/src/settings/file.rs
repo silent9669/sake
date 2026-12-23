@@ -100,6 +100,22 @@ impl File {
         }
     }
 
+    /// Gives every option the file does not have its place, with its comments and at its default: a file written by an
+    /// earlier version otherwise never shows a launcher the options made since. Whether any was missing.
+    pub(super) fn add_missing(&mut self) -> bool {
+        let mut added = false;
+        for s in SETTINGS {
+            if self.lines.iter().any(|l| entry(l).is_some_and(|(k, _)| k == s.key)) {
+                continue;
+            }
+            self.set(s.key, "default", s.page);
+            let at = self.lines.iter().rposition(|l| entry(l).is_some_and(|(k, _)| k == s.key)).expect("just set");
+            self.lines.splice(at..at, std::iter::once(String::new()).chain(comments(s)));
+            added = true;
+        }
+        added
+    }
+
     pub(super) fn text(&self) -> String {
         let mut text = self.lines.join("\n");
         text.push('\n');
@@ -134,6 +150,11 @@ pub(super) fn values(setting: &Setting) -> String {
     out
 }
 
+/// An option's two comment lines.
+fn comments(s: &Setting) -> [String; 2] {
+    [format!("; {}. {}", s.label, s.about), format!("; Values: {}. {}", values(s), when(s.when))]
+}
+
 /// When a change takes effect, as the file's comments and the menu say it.
 pub(super) fn when(when: When) -> String {
     match when {
@@ -166,10 +187,32 @@ pub(super) fn default_text() -> String {
         out.push_str(&format!("[{}]\n", section(page)));
         for s in SETTINGS.iter().filter(|s| s.page == page) {
             out.push('\n');
-            out.push_str(&format!("; {}. {}\n", s.label, s.about));
-            out.push_str(&format!("; Values: {}. {}\n", values(s), when(s.when)));
+            for line in comments(s) {
+                out.push_str(&line);
+                out.push('\n');
+            }
             out.push_str(&format!("{} = default\n", s.key));
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_file_gains_the_options_made_since_and_keeps_its_choices() {
+        let whole = default_text();
+        let cut: String = whole.split("\n\n").filter(|b| !b.contains("shadow_brightness")).collect::<Vec<_>>().join("\n\n");
+        assert_ne!(cut, whole);
+        let mut file = File::parse(&cut.replace("vignette = default", "vignette = off"));
+        assert!(file.add_missing());
+        let text = file.text();
+        assert!(text.contains("; Values: default, off, low, medium, high, max. Takes effect at once.\nshadow_brightness = default"));
+        assert!(text.contains("\nvignette = off"));
+        let picture = text.find("[picture]").unwrap()..text.find("[controls]").unwrap();
+        assert!(picture.contains(&text.find("shadow_brightness").unwrap()));
+        assert!(!File::parse(&text).add_missing());
+    }
 }

@@ -483,7 +483,13 @@ pub fn load(path: PathBuf, drawn: bool) {
             String::new()
         }
     };
-    let file = file::File::parse(&text);
+    let mut file = file::File::parse(&text);
+    if !text.is_empty() && file.add_missing() {
+        match save(&path, Some(&text), &file.text()) {
+            Ok(()) => println!("settings       {}: options made since it was written are added", path.display()),
+            Err(e) => tracing::warn!("settings: {} not written ({e})", path.display()),
+        }
+    }
     let mut opts: Vec<Opt> = SETTINGS.iter().map(|def| Opt { def, wanted: None }).collect();
     for line in file.strays() {
         tracing::warn!("settings: {} line {line}: not a `key = value` line, ignored", path.display());
