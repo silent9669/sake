@@ -209,6 +209,17 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # half its wired limit the driver unwires and rewires 8 to 12 GiB at submissions, 100 to 240 ms with the GPU idle
   # (frames over 100 ms from 140 to 18, 21.3 -> 25.2 fps; 0.4 to 1.7 GiB more stays wired). 0 turns it off.
   d WINMAC_METAL_RESIDENCY_DETACH 1
+  fg_family=$("$(dirname "$0")/../../target/metal/gpu-family" 2> /dev/null) || fg_family=0
+  # Sake Engine: what the merge of WinMac 54821e1 turned on is off on Apple family 9 where a switch exists. Both sessions
+  # with it on an M3 Pro had GPU restarts (1.3.0 four in 7 minutes, 1.3.1 four in 12 and a crash after the last);
+  # none was logged up to 1.2.1. Which one it was is not known, nor whether it is a part of the merge without a switch.
+  # Off: WINMAC_METALFX_FG_PROJECT (settle with it), WINMAC_MTL4_ALIAS_VISIBILITY, 32 MiB buffer heaps,
+  # WINMAC_NATIVE_ATOMICS, WINMAC_METAL_RT_TOP_REFIT and WINMAC_NAN_BITS. Put back one a session.
+  if [ "$fg_family" = 1009 ]; then
+    d WINMAC_METALFX_FG_PROJECT 0
+    d WINMAC_MTL4_ALIAS_VISIBILITY 0
+    if [ "${WINMAC_SET:-}" != 16gb ]; then d WINMAC_METAL_BUF_HEAP_MB 256; fi
+  fi
   # Shared buffer heaps of 32 MiB in place of 256. A new heap is wired when the set is committed, on the submit thread or
   # with its lock held, and the frame waits: 46 ms on average for 256 MiB, 8 for 64, 4 for 32 (Apple family 10, 24 GB
   # M5 Pro, the same 7 minutes over the map each; longest wait 57, 25 and 16 ms). Other families are not measured.
@@ -322,7 +333,6 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # Spacing is on by default only on Apple family 10, where it was measured with projection. On an M4 Max (family 9,
   # MetalFX interpolation, #250) it held pacing at 50 ms / 20 fps for a whole session with 34.9 ms frames otherwise;
   # other GPUs keep it off unless WINMAC_METALFX_FG_SPACING=1 is set.
-  fg_family=$("$(dirname "$0")/../../target/metal/gpu-family" 2> /dev/null) || fg_family=0
   if [ "$fg_family" = 1010 ]; then d WINMAC_METALFX_FG_SPACING 1; else d WINMAC_METALFX_FG_SPACING 0; fi
   # 64-bit image maxima and minima (the title's hair and alpha prepasses) as Metal's own texture atomics, which Apple
   # family 9 and later have, in place of locks in the shader. A thread at a held lock spins up to 4 million times: in a
@@ -415,14 +425,14 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   d WINMAC_METALFX_FG_EDGE 1
   # Generated frames made by one step that checks each motion against both rendered frames, in place of MetalFX and the
   # guards: far less tearing under the car, at poles and overhead wires, for 1.6 ms of GPU a frame against 3.3 of MetalFX.
-  # Played on Apple family 10 (M5 Pro). Sake Engine takes it on family 9 too: on an M3 Pro, generated inputs outside the
+  # Played on Apple family 10 (M5 Pro). Needs projection, which Sake Engine leaves off on family 9 (above): on an M3 Pro, generated inputs outside the
   # game, 1.3 ms at 1920x1080 and 1.9 at 2560x1440 against 2.6 and 4.3 of MetalFX. Lane lines close behind the car
   # can still break in daylight. 0 turns it off; swap changes over every 8 s, with a green dot while it is on.
   d WINMAC_METALFX_FG_SETTLE 1
   # Sake Engine: top-level ray-tracing structures updated in place, and NaN tests on the bits (docs/tuning.md). Measured on
   # Apple family 10 only: 0.8 ms of GPU a frame, and 0.5 to 0.7 by night. Off on other families, as
-  # WINMAC_NATIVE_ATOMICS is: the first session with the three on an M3 Pro had four GPU stalls in 7 minutes, and 1.2.0 with
-  # the same picture settings none in as long. Which one it was is not known. A change translates the shaders again.
+  # WINMAC_NATIVE_ATOMICS is: not measured there (GPU restarts on family 9 went on without the three). A change
+  # translates the shaders again.
   if [ "$fg_family" = 1010 ]; then
     d WINMAC_METAL_RT_TOP_REFIT 12
     d WINMAC_NAN_BITS 1
