@@ -46,7 +46,7 @@ Each change takes effect at once and is written at once to `settings.ini`. `defa
 | Upscaler (MetalFX) | temporal, spatial, bilinear | What stands in for the title's FidelityFX upscaler; temporal is the sharpest |
 | Frame generation | off, on | MetalFX frame interpolation, macOS 26 or newer. Doubles the frames shown; fast pans show streaks at the edges |
 | FG motion clean-up | off, on | Mended motion vectors for frame generation: less flicker behind fast-moving things |
-| Window scaling | nearest, linear, metalfx | How the picture is scaled to the window |
+| Window scaling | nearest, linear, metalfx | How the picture is scaled to the window. `linear` is a five-read Catmull-Rom (Sake Engine): on an M3 Pro, 2560x1440 to 3336x1876, 0.4 ms a picture against 1.8 of `metalfx`, and frame generation scales two a frame |
 | Frame-rate counter | off, on | The counter at the top: fps, frame time, CPU, memory, Metal pipeline progress, `FG` when frame generation runs |
 
 What frame generation costs: on a 24 GB M5 Pro standing in the city (1920x1080 output, a 3008x1632 window,

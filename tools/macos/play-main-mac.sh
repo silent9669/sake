@@ -437,7 +437,8 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # How the finished picture is scaled to those pixels. Nearest doubles some columns and rows and not others at 1.58 or 1.75
   # times, so every edge and the HUD's text come out uneven. MetalFX spatial where it was measured (Apple family 10, 20 Dec
   # 2026, 16-core M5 Pro, 1728x1080 to 2915x1822: 0.5 to 0.6 ms a frame, 0.5 to 1.1 ms with frame generation, which scales
-  # twice as many pictures); linear elsewhere, one read a pixel as nearest has. A picture as large as its place on the
+  # twice as many pictures); linear elsewhere, five reads a pixel (Sake Engine; M3 Pro, 2560x1440 to 3336x1876: 0.4 ms against
+  # 1.8 of metalfx, and closer to the original of a scaled-down picture). A picture as large as its place on the
   # screen is drawn as it is. nearest gives the old picture.
   if [ "$fg_family" = 1010 ]; then d WINMAC_METAL_PRESENT_FILTER metalfx; else d WINMAC_METAL_PRESENT_FILTER linear; fi
   # Left off: WINMAC_WATCH_TAKE_MANY, WINMAC_WATCH_BATCHES, WINMAC_METAL_UNMAP_BATCH and WINMAC_METAL_PUMP_WRAP_CACHE
