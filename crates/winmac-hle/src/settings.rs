@@ -98,6 +98,7 @@ fn launcher_value(def: &options::Setting) -> Option<String> {
         Target::FrameGenerationClean => env("WINMAC_METALFX_FG_CLEAN")?,
         Target::PresentFilter => env("WINMAC_METAL_PRESENT_FILTER")?,
         Target::FrameCounter => env("WINMAC_METAL_FPS_OVERLAY")?,
+        Target::ShadowBrightness => env("WINMAC_SHADOW_BRIGHTNESS")?,
         Target::FrameRate => env("WINMAC_FRAME_RATE")?,
         Target::FirstPerson => env("WINMAC_FIRST_PERSON")?,
         Target::FirstPersonFov => env("WINMAC_FIRST_PERSON_FOV")?,
@@ -197,6 +198,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::FrameGenerationClean => live::ask(Live::FrameGenerationClean, number),
         Target::PresentFilter => live::ask(Live::PresentFilter, number),
         Target::FrameCounter => live::ask(Live::FrameCounter, number),
+        Target::ShadowBrightness => live::ask(Live::ShadowBrightness, number),
         Target::FrameRate => {
             let fps = number.or_else(frame_rate_env).filter(|f| (10..=240).contains(f));
             FRAME_RATE.store(fps.unwrap_or(0), Ordering::Release);
@@ -360,9 +362,21 @@ fn ours_status(target: Target) -> String {
             "Map navigation is off for this launch. Click and swipes still work.".to_owned()
         }
         Target::DualSense(_) => String::new(),
-        Target::FrameCounter => String::new(),
+        Target::FrameCounter | Target::ShadowBrightness => String::new(),
         Target::Launch => "The launcher uses it from its next start.".to_owned(),
     }
+}
+
+/// A launcher's trial of one of the title's quality fields by name (`title.<field> = <number>`, `default` for the
+/// title's own), kept nowhere.
+pub(crate) fn try_field(name: &str, value: &str) -> bool {
+    let number = value.parse::<f64>().ok();
+    if number.is_none() && value != "default" {
+        return false;
+    }
+    let done = crate::title_fields::choose(name, number);
+    TITLE_DIRTY.store(done, Ordering::Release);
+    done
 }
 
 /// Moves option `key` `by` choices along, as the menu would (written to the file, in effect at once); from

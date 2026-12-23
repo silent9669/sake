@@ -91,14 +91,25 @@ static NSString *const PRESENT_SOURCE = @
     "    float2 uv = float2((id << 1) & 2, id & 2);\n"
     "    V v; v.position = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); v.uv = uv; return v;\n"
     "}\n"
+    "constant float LIFT = 0.0f;\n"
+    "// Shadow brightness: darker tones rise most (1 + LIFT times at black), white and bright sky stay. The colour is\n"
+    "// scaled as a whole, so hues hold, and a fine grain hides the steps 8 bits leave once dark tones are spread.\n"
+    "inline float4 shown(float3 c, float2 at) {\n"
+    "    if (LIFT > 0.0f) {\n"
+    "        float y = dot(c, float3(0.2126f, 0.7152f, 0.0722f)), d = 1.0f - y;\n"
+    "        float grain = fract(52.9829189f * fract(dot(at, float2(0.06711056f, 0.00583715f)))) - 0.5f;\n"
+    "        c = saturate(c * (1.0f + LIFT * d * d * d) + grain / 255.0f);\n"
+    "    }\n"
+    "    return float4(c, 1);\n"
+    "}\n"
     "fragment float4 present_fragment(V v [[stage_in]], texture2d<float> plane [[texture(0)]]) {\n"
     "    uint2 size = uint2(plane.get_width(), plane.get_height());\n"
     "    uint2 at = min(uint2(v.uv * float2(size)), size - 1);\n"
-    "    return float4(plane.read(at).rgb, 1);\n"
+    "    return shown(plane.read(at).rgb, v.position.xy);\n"
     "}\n"
     "fragment float4 present_linear_fragment(V v [[stage_in]], texture2d<float> plane [[texture(0)]]) {\n"
     "    constexpr sampler s(filter::linear, address::clamp_to_edge);\n"
-    "    return float4(plane.sample(s, v.uv).rgb, 1);\n"
+    "    return shown(plane.sample(s, v.uv).rgb, v.position.xy);\n"
     "}\n"
     "inline float3 guard_color(float3 m, float3 a, float3 b) {\n"
     "    float3 center = (a + b) * 0.5f;\n"
@@ -174,7 +185,7 @@ static NSString *const PRESENT_SOURCE = @
     "    float3 m = linear ? mid.sample(bilinear, v.uv).rgb : mid.sample(point, v.uv).rgb;\n"
     "    float3 a = linear ? prev.sample(bilinear, v.uv).rgb : prev.sample(point, v.uv).rgb;\n"
     "    float3 b = linear ? curr.sample(bilinear, v.uv).rgb : curr.sample(point, v.uv).rgb;\n"
-    "    return float4(guard_color(m, a, b), 1);\n"
+    "    return shown(guard_color(m, a, b), v.position.xy);\n"
     "}\n"
     "fragment float4 fg_guard_split_fragment(V v [[stage_in]], texture2d<float> mid [[texture(0)]],\n"
     "    texture2d<float> prev [[texture(1)]], texture2d<float> curr [[texture(2)]],\n"
@@ -183,10 +194,10 @@ static NSString *const PRESENT_SOURCE = @
     "    constexpr sampler point(filter::nearest, address::clamp_to_edge);\n"
     "    float3 m = linear ? mid.sample(bilinear, v.uv).rgb : mid.sample(point, v.uv).rgb;\n"
     "    bool expand = linear != 0 || mid.get_width() != curr.get_width() || mid.get_height() != curr.get_height();\n"
-    "    if (is_ui_pixel(ui, curr, v.uv, expand)) return float4(m, 1);\n"
+    "    if (is_ui_pixel(ui, curr, v.uv, expand)) return shown(m, v.position.xy);\n"
     "    float3 a = linear ? prev.sample(bilinear, v.uv).rgb : prev.sample(point, v.uv).rgb;\n"
     "    float3 b = linear ? curr.sample(bilinear, v.uv).rgb : curr.sample(point, v.uv).rgb;\n"
-    "    return float4(guard_color(m, a, b), 1);\n"
+    "    return shown(guard_color(m, a, b), v.position.xy);\n"
     "}\n"
     "fragment float4 fg_edge_fragment(V v [[stage_in]], texture2d<float> mid [[texture(0)]],\n"
     "    texture2d<float> prev [[texture(1)]], texture2d<float> curr [[texture(2)]],\n"
@@ -197,7 +208,7 @@ static NSString *const PRESENT_SOURCE = @
     "    float3 m = linear ? mid.sample(bilinear, v.uv).rgb : mid.sample(point, v.uv).rgb;\n"
     "    float3 a = linear ? prev.sample(bilinear, v.uv).rgb : prev.sample(point, v.uv).rgb;\n"
     "    float3 b = linear ? curr.sample(bilinear, v.uv).rgb : curr.sample(point, v.uv).rgb;\n"
-    "    return float4(edge_guard_color(guard_color(m, a, b), b, v.uv, prev, curr, motion, depth, params), 1);\n"
+    "    return shown(edge_guard_color(guard_color(m, a, b), b, v.uv, prev, curr, motion, depth, params), v.position.xy);\n"
     "}\n"
     "fragment float4 fg_edge_split_fragment(V v [[stage_in]], texture2d<float> mid [[texture(0)]],\n"
     "    texture2d<float> prev [[texture(1)]], texture2d<float> curr [[texture(2)]],\n"
@@ -207,10 +218,10 @@ static NSString *const PRESENT_SOURCE = @
     "    constexpr sampler point(filter::nearest, address::clamp_to_edge);\n"
     "    float3 m = linear ? mid.sample(bilinear, v.uv).rgb : mid.sample(point, v.uv).rgb;\n"
     "    bool expand = linear != 0 || mid.get_width() != curr.get_width() || mid.get_height() != curr.get_height();\n"
-    "    if (is_ui_pixel(ui, curr, v.uv, expand)) return float4(m, 1);\n"
+    "    if (is_ui_pixel(ui, curr, v.uv, expand)) return shown(m, v.position.xy);\n"
     "    float3 a = linear ? prev.sample(bilinear, v.uv).rgb : prev.sample(point, v.uv).rgb;\n"
     "    float3 b = linear ? curr.sample(bilinear, v.uv).rgb : curr.sample(point, v.uv).rgb;\n"
-    "    return float4(edge_guard_color(guard_color(m, a, b), b, v.uv, prev, curr, motion, depth, params), 1);\n"
+    "    return shown(edge_guard_color(guard_color(m, a, b), b, v.uv, prev, curr, motion, depth, params), v.position.xy);\n"
     "}\n"
     "fragment float4 overlay_fragment(V v [[stage_in]], texture2d<float> plane [[texture(0)]]) {\n"
     "    uint2 size = uint2(plane.get_width(), plane.get_height());\n"
@@ -662,4 +673,31 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, int fg_armed)
     } else {
         hud->color[0] = 1.00f; hud->color[1] = 0.38f; hud->color[2] = 0.35f; hud->color[3] = 1.0f;
     }
+}
+
+// WINMAC_SHADOW_BRIGHTNESS=0..4 (off, low, medium, high, max): how far the present lifts dark tones. The settings menu
+// changes it while the title runs (entry 18).
+static int shadow_brightness_env(void)
+{
+    const char *e = getenv("WINMAC_SHADOW_BRIGHTNESS");
+    int level = e ? atoi(e) : 0;
+    return level < 0 ? 0 : level > 4 ? 4 : level;
+}
+static int shadow_brightness = -1;
+
+// Frames in flight may still draw with the pipelines a change of brightness replaces.
+static void keep_present_pipelines(void)
+{
+    static NSMutableArray *earlier;
+    if (!earlier) earlier = [NSMutableArray new];
+    id<MTLRenderPipelineState> made[] = { present_pipeline, present_linear_pipeline, fg_guard_pipeline,
+        fg_guard_split_pipeline, fg_edge_pipeline, fg_edge_split_pipeline, overlay_pipeline, fps_hud_pipeline, panel_pipeline };
+    for (int i = 0; i < 9; i++) if (made[i]) [earlier addObject:made[i]];
+}
+
+static NSString *present_source(void)
+{
+    static const float lifts[] = { 0.0f, 0.4f, 0.8f, 1.3f, 2.0f };
+    return [PRESENT_SOURCE stringByReplacingOccurrencesOfString:@"LIFT = 0.0f"
+        withString:[NSString stringWithFormat:@"LIFT = %.2ff", lifts[shadow_brightness]]];
 }

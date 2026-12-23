@@ -1135,9 +1135,13 @@ static void install_left_title(NSWindow *window)
 
 static id<MTLRenderPipelineState> make_present_pipeline(void)
 {
-    if (present_pipeline) return present_pipeline;
+    static int made_for;
+    if (shadow_brightness < 0) shadow_brightness = shadow_brightness_env();
+    if (present_pipeline && made_for == shadow_brightness) return present_pipeline;
+    keep_present_pipelines();
+    made_for = shadow_brightness;
     NSError *e = nil;
-    id<MTLLibrary> library = [device newLibraryWithSource:PRESENT_SOURCE options:nil error:&e];
+    id<MTLLibrary> library = [device newLibraryWithSource:present_source() options:nil error:&e];
     if (!library) {
         fprintf(stderr, "winmac_metal: present shader failed: %s\n", e.localizedDescription.UTF8String ?: "?");
         return nil;
@@ -1767,6 +1771,10 @@ static NTSTATUS panel(void *p)
         } else if (a->op == 2 && a->slot == 3) {
             fg_clean_on = a->value >= 2 ? fg_clean_env() : a->value != 0;
             a->value = fg_clean_on;
+            a->ok = 1;
+        } else if (a->op == 2 && a->slot == 4) {
+            shadow_brightness = a->value > 4 ? shadow_brightness_env() : (int)a->value;
+            a->value = shadow_brightness;
             a->ok = 1;
         }
     }

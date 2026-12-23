@@ -388,6 +388,7 @@ If memory is tight or textures turn to coloured noise:
 
 | Variable | Effect |
 |---|---|
+| `WINMAC_SHADOW_BRIGHTNESS=0..4` | Lifts dark tones as the picture is presented; white stays. Also in the settings menu, live. Default 0 |
 | `WINMAC_TEXTURE_DETAIL=<levels>` | Surface textures (anisotropic samplers) are read this many mip levels finer (0 to 2) with 16x filtering: sharper ground and walls under an upscaler, some GPU time. Default 0 |
 | `WINMAC_METAL_TEX_MIP_DROP=0..3` | Leaves out the finest levels of large textures (saves memory, less sharp). Default 0 |
 | `WINMAC_METAL_BLIT_SCRATCH=1` | Experimental, off by default. Skip the CPU clear between allocation and paired GPU copies for block-compressed formats and depth planes. Set to 0 if those copies show artifacts. |

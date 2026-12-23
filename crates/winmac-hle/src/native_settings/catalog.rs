@@ -59,6 +59,7 @@ const fn row(key: &'static str, group: Group, label: Option<&'static str>) -> Ro
 pub const ROWS: &[Row] = &[
     row("output_size", Group::Display, Some("Resolution")),
     row("frame_rate", Group::Display, Some("Frame Rate Limit")),
+    row("shadow_brightness", Group::Display, Some("Shadow Brightness")),
     row("present_filter", Group::Display, Some("Window Scaling")),
     row("render_quality", Group::Upscaling, Some("Render Quality")),
     row("upscaler", Group::Upscaling, Some("MetalFX Upscaler")),

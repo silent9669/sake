@@ -9,7 +9,7 @@
 //! holds a value of its kind already, and nothing is set by default. Some fields the title reads only when
 //! the world is made again.
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -108,6 +108,67 @@ const FIELDS: &[(&str, usize, Kind)] = &[
     ("manual_mip_bias", 0x620, Kind::F32),
 ];
 
+/// A field the settings menu holds: what the title had there, and what was written over it.
+struct Chosen {
+    at: usize,
+    kind: Kind,
+    /// `None`: the title's own again.
+    value: Option<[u8; 4]>,
+    own: Option<[u8; 4]>,
+    written: Option<[u8; 4]>,
+}
+
+static CHOSEN: Mutex<Vec<Chosen>> = Mutex::new(Vec::new());
+
+/// Has field `name` hold `value` from the title's next apply on; `None` gives the title's own value back. False if
+/// there is no such field or the value is none of its kind.
+pub(crate) fn choose(name: &str, value: Option<f64>) -> bool {
+    let Some(&(_, at, kind)) = FIELDS.iter().find(|f| f.0 == name) else {
+        return false;
+    };
+    let bytes = match value {
+        None => None,
+        Some(v) => match bytes_of(kind, &v.to_string()) {
+            None => return false,
+            some => some,
+        },
+    };
+    let mut chosen = CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
+    match chosen.iter_mut().find(|c| c.at == at) {
+        Some(c) => c.value = bytes,
+        None if bytes.is_some() => chosen.push(Chosen { at, kind, value: bytes, own: None, written: None }),
+        None => {}
+    }
+    true
+}
+
+/// Writes the menu's choices.
+///
+/// # Safety
+/// `settings` points to the title's writable settings block of [`BLOCK`] bytes, on the applying thread.
+unsafe fn write_chosen(settings: *mut u8) {
+    for c in CHOSEN.lock().unwrap_or_else(|e| e.into_inner()).iter_mut() {
+        // SAFETY: the caller's block.
+        if unsafe { held(settings, c.at, c.kind) }.is_none() {
+            continue;
+        }
+        let n = if c.kind == Kind::Bool { 1 } else { 4 };
+        let mut now = [0u8; 4];
+        // SAFETY: `held` checked that the field lies in the block.
+        unsafe { std::ptr::copy_nonoverlapping(settings.add(c.at), now.as_mut_ptr(), n) };
+        // The title makes the block again now and then: what is there and not from here is its own.
+        if c.written != Some(now) {
+            c.own = Some(now);
+        }
+        let Some(want) = c.value.or(c.own) else { continue };
+        if want != now {
+            // SAFETY: as above.
+            unsafe { std::ptr::copy_nonoverlapping(want.as_ptr(), settings.add(c.at), n) };
+        }
+        c.written = c.value;
+    }
+}
+
 /// The block's size: a field must lie inside it.
 const BLOCK: usize = 0x6F8;
 
@@ -129,8 +190,18 @@ fn parse(text: &str) -> Vec<(&'static str, usize, Kind, [u8; 4])> {
             tracing::warn!(name, "WINMAC_TITLE_SET: no such field, ignored");
             continue;
         };
-        let bytes = match kind {
-            Kind::I32 => value.parse::<i32>().ok().filter(|v| (0..=65536).contains(v)).map(i32::to_le_bytes),
+        let bytes = bytes_of(kind, value);
+        match bytes {
+            Some(b) => out.push((key, at, kind, b)),
+            None => tracing::warn!(name, value, "WINMAC_TITLE_SET: not a value of this field's kind, ignored"),
+        }
+    }
+    out
+}
+
+fn bytes_of(kind: Kind, value: &str) -> Option<[u8; 4]> {
+    match kind {
+        Kind::I32 => value.parse::<i32>().ok().filter(|v| (0..=65536).contains(v)).map(i32::to_le_bytes),
             Kind::U32 => value.parse::<u32>().ok().filter(|v| *v <= 65536).map(u32::to_le_bytes),
             Kind::F32 => value.parse::<f32>().ok().filter(|v| v.is_finite() && v.abs() <= 1024.0).map(f32::to_le_bytes),
             Kind::Bool => match value {
@@ -138,13 +209,7 @@ fn parse(text: &str) -> Vec<(&'static str, usize, Kind, [u8; 4])> {
                 "1" | "on" | "true" => Some([1, 0, 0, 0]),
                 _ => None,
             },
-        };
-        match bytes {
-            Some(b) => out.push((key, at, kind, b)),
-            None => tracing::warn!(name, value, "WINMAC_TITLE_SET: not a value of this field's kind, ignored"),
-        }
     }
-    out
 }
 
 /// What the block holds at `at` as `kind`, as text; `None` where it is no value of that kind (another layout).
@@ -182,6 +247,8 @@ pub(crate) unsafe fn applying(settings: *mut u8) {
             }
         }
     });
+    // SAFETY: the caller's block.
+    unsafe { write_chosen(settings) };
     for &(name, at, kind, bytes) in asked() {
         // SAFETY: the caller's block.
         let Some(was) = (unsafe { held(settings, at, kind) }) else {
@@ -203,6 +270,31 @@ pub(crate) unsafe fn applying(settings: *mut u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_choice_is_written_and_the_titles_own_value_comes_back() {
+        let mut block = vec![0u8; BLOCK];
+        let at = FIELDS.iter().find(|f| f.0 == "water_quality").unwrap().1;
+        let mut apply = |own: Option<i32>| {
+            if let Some(v) = own {
+                block[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            // SAFETY: a block of the size asked for.
+            unsafe { write_chosen(block.as_mut_ptr()) };
+            i32::from_le_bytes(block[at..at + 4].try_into().unwrap())
+        };
+        assert!(!choose("no_such_field", Some(1.0)) && !choose("water_quality", Some(0.5)));
+        assert!(choose("water_quality", Some(1.0)));
+        assert_eq!(apply(Some(3)), 1);
+        assert_eq!(apply(None), 1);
+        assert!(choose("water_quality", Some(2.0)));
+        assert_eq!(apply(None), 2);
+        // The title made its block again, with another value of its own.
+        assert_eq!(apply(Some(4)), 2);
+        assert!(choose("water_quality", None));
+        assert_eq!(apply(None), 4);
+        assert_eq!(apply(None), 4);
+    }
 
     #[test]
     fn fields_lie_in_the_block_and_have_one_name_each() {

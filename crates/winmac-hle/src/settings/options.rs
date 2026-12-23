@@ -30,6 +30,8 @@ pub enum Target {
     /// The title's own frame-rate limit (its settings block, `video.frameRateLimit`): frames a second,
     /// from which the title makes its frame interval and its game clock's least step.
     FrameRate,
+    /// How far the present lifts dark tones (`winmac_gpu::live`): 0 off to 4 most.
+    ShadowBrightness,
     /// First-person camera view (`crate::firstperson`): 0 off, 1 on (also toggled with F7).
     FirstPerson,
     /// First-person horizontal FOV in degrees (70..=120, 0 = title default).
@@ -176,13 +178,13 @@ pub const SETTINGS: &[Setting] = &[
     launch(
         "output_size",
         "Output resolution",
-        "The size of the finished picture before the window scales it. 1440p and 4K use the Series X profile, which is far heavier.",
+        "The size of the finished picture before the window scales it. Larger is sharper and takes some frame rate.",
         &[c("720p", 720.0), c("936p", 936.0), c("1080p", 1080.0), c("1440p", 1440.0), c("4k", 2160.0)],
     ),
     launch(
         "render_quality",
         "Render quality",
-        "How much of the output size is rendered before MetalFX upscales it: Quality 67%, Balanced 58%, Performance 50%.",
+        "How many pixels are rendered before MetalFX upscales them: Quality 1280x720, Balanced 1120x624, Performance 960x540 at 1080p and above.",
         &[c("performance", 0.5), c("balanced", 0.58), c("quality", 0.667)],
     ),
     launch(
@@ -243,6 +245,15 @@ pub const SETTINGS: &[Setting] = &[
         about: "How the title's picture is scaled to the window: nearest texel, linear, or MetalFX spatial (only where the window is larger than the picture).",
         target: Target::PresentFilter,
         choices: &[c("nearest", 0.0), c("linear", 1.0), c("metalfx", 2.0)],
+        when: When::Now,
+    },
+    Setting {
+        key: "shadow_brightness",
+        page: Page::Picture,
+        label: "Shadow brightness",
+        about: "Lifts dark areas so shade, nights and interiors are easier to see. The sun and bright sky stay as they are.",
+        target: Target::ShadowBrightness,
+        choices: &[c("off", 0.0), c("low", 1.0), c("medium", 2.0), c("high", 3.0), c("max", 4.0)],
         when: When::Now,
     },
     Setting {

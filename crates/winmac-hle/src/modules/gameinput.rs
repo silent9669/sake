@@ -307,7 +307,13 @@ fn menu_signal() -> bool {
     for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
         toggle = false;
         let (key, value) = (key.trim(), value.trim());
-        if !crate::settings::set(key, value) {
+        let done = match key.strip_prefix("title.") {
+            Some(field) => crate::settings::try_field(field, value),
+            None => crate::settings::set(key, value),
+        };
+        if done {
+            tracing::info!(key, value, "launcher: option changed");
+        } else {
             tracing::warn!(key, value, "launcher: option not changed");
         }
     }
