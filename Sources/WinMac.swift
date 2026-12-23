@@ -17,8 +17,8 @@ enum Engine: String, CaseIterable, Identifiable {
 
     var about: String {
         switch self {
-        case .sake: return "Sake's own engine, built on WinMac, with crash fixes, an in-game Graphics tab and speed options."
-        case .winmac: return "The original WinMac release, updated on its own."
+        case .sake: return "WinMac's fixes plus Sake's own: a sharper, brighter picture and in-game graphics options."
+        case .winmac: return "The original WinMac release."
         case .vodka: return "The older D3DMetal runtime, with FSR 4 and more texture options."
         }
     }
@@ -62,6 +62,12 @@ struct WinMac {
         guard let own = try? String(contentsOf: root.appendingPathComponent("sake-engine-version.txt"), encoding: .utf8)
         else { return String(release) }
         return "\(own.trimmingCharacters(in: .whitespacesAndNewlines)) (WinMac \(release))"
+    }
+
+    /// The engine's own version and the WinMac release whose fixes it has (the same one for WinMac itself).
+    var versions: (own: String, winmac: String)? {
+        guard let parts = version?.split(whereSeparator: { " ()".contains($0) }).map(String.init), let own = parts.first else { return nil }
+        return (own, parts.last ?? own)
     }
 
     static func settingsFile(title: String) -> URL {

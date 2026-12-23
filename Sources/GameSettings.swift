@@ -76,7 +76,7 @@ enum LaunchSetting: String {
     func about(winmac: Bool) -> String {
         switch self {
         case .upscaler: return "MetalFX rebuilds a sharp picture from fewer pixels. FSR 4 needs its hook installed."
-        case .renderScale where winmac: return "How many pixels the game draws before MetalFX scales them to the output size. Lighting and geometry fill most of a frame, not pixels: on an M3 Pro, Quality took 45 ms and Balanced 43. Quality is the sharpest the game has memory for."
+        case .renderScale where winmac: return "How many pixels the game draws before MetalFX scales them to the output size. Quality is the sharpest the game has memory for. In a heavy scene at 2K on an M3 Pro, Performance ran at about 17 FPS and Quality at 14; in light scenes they are close."
         case .renderScale: return "How many pixels the game draws before upscaling. Lower is faster when the GPU is the limit, and softer."
         case .frameCap: return "The most frames the game renders each second. A steady lower limit feels smoother than a higher one that keeps dropping. With frame generation on, the screen shows twice this rate."
         case .vsync: return "Waits for the display before showing a frame, so the picture does not tear."
@@ -94,7 +94,7 @@ enum LaunchSetting: String {
         case .traffic where winmac: return "How many cars drive and park. Default is 50% of the game's own number. Fewer cars also mean fewer headlights to light and less to stream while driving."
         case .traffic: return "Fewer moving and parked vehicles take load off the CPU and GPU in busy areas."
         case .postFX: return "Blur outside the camera's focus, mostly in cutscenes, and shimmer above hot surfaces. Off is a small saving and a clearer picture."
-        case .output where winmac: return "The size of the finished picture; MetalFX then scales it to your window. It changes on the next launch. 1440p and 4K switch the game to its Series X profile, which is much heavier."
+        case .output where winmac: return "The size of the finished picture; MetalFX then scales it to your window. It changes on the next launch. 2K looks sharper than 1080p for about 4 ms more a frame on an M3 Pro, and 4K takes a few more."
         case .output: return "The size of the finished picture. The window fills the screen at any size, so 1080p stays sharp enough for most displays."
         case .fullscreen: return "Starts borderless fullscreen. Option-Return switches while you play."
         case .overlay: return "Sake's FPS overlay. ⌘O cycles Details, Compact and Hide while you play."
@@ -207,7 +207,7 @@ enum SettingsCatalog {
         case .picture:
             return [
                 SettingGroup(title: "Sharpness", items: [.launch(.upscaler), .launch(.renderScale), .launch(.surfaceDetail), .game("upscaler"),
-                                                         .game("upscaler_sharpening"), .game("present_filter"),
+                                                         .game("upscaler_sharpening"), .game("present_filter"), .game("shadow_brightness"),
                                                          .launch(.textureDetail), .launch(.textureMemory)]),
                 SettingGroup(title: "Fixes", items: [.launch(.sceneryFix), .launch(.wires), .game("rain_fix")]),
                 SettingGroup(title: "Effects", items: [.game("motion_blur"), .launch(.postFX), .game("vignette"),
@@ -245,7 +245,7 @@ enum SettingsCatalog {
     }
 
     static let labels: [String: String] = [
-        "frame_generation_cleanup": "Frame generation clean-up", "present_filter": "Window scaling",
+        "frame_generation_cleanup": "Frame generation clean-up", "present_filter": "Window scaling", "shadow_brightness": "Shadow brightness",
         "upscaler_sharpening": "Sharpness", "motion_blur": "Motion blur", "vignette": "Vignette",
         "aim_vignette": "Aim and speed vignette", "dark_edges": "Dark screen edges", "rain_fix": "Rain fix",
         "gamma": "Gamma", "hdr": "HDR", "hdr_peak_brightness": "Peak brightness", "hdr_brightness": "HDR brightness",
@@ -593,7 +593,7 @@ struct GameSettingsView: View {
         switch s {
         case .upscaler: stepper(FSR4Mode.allCases, \.fsr4) { $0.label }
         case .renderScale: stepper(winmac ? [.performance, .balanced, .quality] : RenderScale.allCases, \.renderScale) { $0.label }
-        case .frameCap: stepper([20, 25, 30, 35, 40, 45, 60], \.frameCap) { "\($0) FPS" }
+        case .frameCap: stepper([20, 25, 30, 35, 40, 45, 50, 55, 60, 72, 90, 120], \.frameCap) { "\($0) FPS" }
         case .vsync: toggle(\.vsync)
         case .frameGeneration: stepper(winmac ? [.off, .x2] : FrameGeneration.allCases, \.frameGeneration) { $0.label }
         case .rayTracing: toggle(\.rayTracing)

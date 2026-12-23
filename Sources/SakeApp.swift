@@ -264,8 +264,6 @@ enum OutputSize: String, CaseIterable, Identifiable {
 
     /// The sizes the VODKA runtime takes.
     static let vodka: [OutputSize] = [.p720, .p1080, .p4k]
-    /// WinMac's Series S profile stops at 1080p; its Series X profile goes on.
-    var needsSeriesX: Bool { size.height > 1080 }
 
     var size: (width: Int, height: Int) {
         switch self {
@@ -964,6 +962,7 @@ final class LauncherModel: ObservableObject {
     @Published var taskLabel = ""
     @Published var updateStatus = ""
     @Published var updateAvailable: String?
+    @Published var engineUpdateResult: String?
     private var pendingUpdateURL: URL?
     private var pendingUpdateHash: String?
     private var isUpdating = false
@@ -1508,7 +1507,8 @@ final class LauncherModel: ObservableObject {
 
     var renderResolution: String {
         let f = renderScale.factor(for: output)
-        let (w, h) = output.size
+        // Sake's and WinMac's engines draw no more above 1080p; they scale further.
+        let (w, h) = engine.isWinMac && output.size.height > 1080 ? OutputSize.p1080.size : output.size
         return "\(Int((Double(w) * f).rounded())) × \(Int((Double(h) * f).rounded()))"
     }
 
@@ -2389,16 +2389,24 @@ final class LauncherModel: ObservableObject {
         env["RAYS"] = rayTracing ? "1" : "0"
         if rayTracing { env["RAYS_PLUS"] = "1" }
         env["WINMAC_OUTPUT"] = "\(output.size.width)x\(output.size.height)"
-        if output.needsSeriesX { env["WINMAC_CONSOLE"] = "series-x" }
         // The engine's own default repeats pixels to fill the window, which looks blocky on a Retina display.
         env["WINMAC_METAL_PRESENT_FILTER"] = "metalfx"
         // The window fills the screen at any output size (Sake Engine); the picture is scaled to it.
         env["WINMAC_WINDOW_FILL"] = "1"
         switch renderScale {
         case .auto, .balanced: break
-        // Above Quality the game's render memory is full: 77% and 100% both stop it at the start.
+        // Above 1280 x 720 the game's render memory is full: 77% and 100% of 1080p both stop it at the start.
         case .native, .ultraQuality, .quality: env["WINMAC_UPSCALER_MODE"] = "quality"
         case .performance, .ultraPerformance: env["WINMAC_UPSCALER_MODE"] = "50%"
+        }
+        if output.size.height > 1080 {
+            // The same pixels drawn as at 1080p, scaled further: the engine then keeps the light Series S profile.
+            env["WINMAC_UPSCALER"] = "metalfx"
+            env["WINMAC_RENDER_SIZE"] = switch renderScale {
+            case .auto, .balanced: "1120x630"
+            case .native, .ultraQuality, .quality: "1280x720"
+            case .performance, .ultraPerformance: "960x540"
+            }
         }
         env["WINMAC_METALFX_FG"] = frameGeneration == .off ? "0" : "1"
         if graphicsAPI == .metal3 { env["WINMAC_METAL4_CMD"] = "0" }
@@ -2566,6 +2574,13 @@ final class LauncherModel: ObservableObject {
         }
     }
 
+    /// Setup's Update Sake: a new Sake app if there is one, else the newest WinMac fixes for the engine.
+    func updateSake() {
+        if updateAvailable != nil { return installUpdate() }
+        checkForUpdates(silent: true)
+        updateSakeEngine()
+    }
+
     /// Merges the newest WinMac release under Sake's engine changes and builds it (`tools/macos/sake-update.sh`, which
     /// leaves the engine as it was if the release clashes or does not build).
     func updateSakeEngine() {
@@ -2575,7 +2590,7 @@ final class LauncherModel: ObservableObject {
         run(executable: winmac.root.appendingPathComponent("tools/macos/sake-update.sh"), arguments: [], environment: env,
             label: "Update Sake engine", directory: winmac.root) { [weak self] status in
             self?.refreshStatusSilently()
-            self?.objectWillChange.send()
+            self?.engineUpdateResult = status == 0 ? "Up to date" : "Not updated, see Log"
             if status != 0 { self?.appendLog("The Sake engine was not updated. The reason is above.") }
         }
     }
@@ -3242,10 +3257,15 @@ struct ContentView: View {
     private var checks: [ReadinessCheck] {
         if model.engine.isWinMac {
             let w = model.winmac
+            let sake = model.engine == .sake
+            // Sake's engine has the additions built in.
+            let additions = sake
+                ? ReadinessCheck(ok: w.installed, title: "WinMac fixes", detail: w.versions.map { "Included up to \($0.winmac)" } ?? "")
+                : ReadinessCheck(ok: w.patched, title: "Sake's additions", detail: w.patched ? "Exit Game, window name, live frame rate" : "Added on next Play")
             return [
-                ReadinessCheck(ok: w.installed, title: "\(model.engine.label) engine", detail: w.installed ? (w.version ?? "Installed") : (model.engine == .winmac ? "Install below" : "Missing")),
+                ReadinessCheck(ok: w.installed, title: "\(model.engine.label) engine", detail: w.installed ? (w.versions?.own ?? "Installed") : (model.engine == .winmac ? "Install below" : "Missing")),
                 ReadinessCheck(ok: w.ready, title: "Wine, D3DMetal and Metal bridge", detail: w.ready ? "Built" : "Needs Apple's Game Porting Toolkit .dmg in Downloads, then Install"),
-                ReadinessCheck(ok: w.patched, title: "Sake's additions", detail: w.patched ? "Exit Game, window name, live frame rate" : "Added on next Play"),
+                additions,
                 ReadinessCheck(ok: model.gameReady, title: "Game files",
                                detail: model.gameExecutable == nil ? "Not found"
                                    : model.missingFiles.isEmpty ? "Complete" : "Missing \(model.missingFiles.joined(separator: ", "))"),
@@ -3346,7 +3366,8 @@ struct SetupView: View {
                     ProgressView().controlSize(.small)
                     Text(model.taskLabel).foregroundStyle(.secondary)
                 } else if checks.allSatisfy(\.ok) {
-                    Text("Ready").foregroundStyle(.green)
+                    let note = model.engine == .sake ? model.engineUpdateResult : nil
+                    Text(note ?? "Ready").foregroundStyle(note?.hasPrefix("Not") == true ? .orange : .green)
                 }
             }
             ForEach(checks) { StatusRow(check: $0) }
@@ -3368,7 +3389,7 @@ struct SetupView: View {
                     Button("Fetch Dependencies", systemImage: "arrow.down.circle") { model.fetchDependencies() }
                     Button("Run Probe", systemImage: "waveform.path.ecg") { model.runProbe() }
                 case .sake:
-                    Button("Get WinMac Update", systemImage: "arrow.triangle.2.circlepath") { model.updateSakeEngine() }
+                    Button(model.updateAvailable.map { "Update Sake to \($0)" } ?? "Update Sake", systemImage: "arrow.down.circle") { model.updateSake() }
                         .buttonStyle(.borderedProminent)
                         .disabled(!model.winmac.installed)
                 }

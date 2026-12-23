@@ -53,7 +53,7 @@ Game files are not included. Sake never downloads them.
 
 **Sake engine**
 - Sake's own build of WinMac (GPL-3.0) in `~/Sake/Engine`, with crash fixes and a Graphics tab in the game's Settings.
-  **Get WinMac Update** in Setup merges the newest WinMac release under Sake's changes; one that clashes or does not
+  **Update Sake** in Setup installs a new Sake if there is one, else merges the newest WinMac release under Sake's changes; one that clashes or does not
   build leaves the engine as it was. The engine is not part of this download: without it, use WinMac.
 
 **Home**
@@ -79,8 +79,8 @@ Game files are not included. Sake never downloads them.
   so and keeps only changes worth their cost to the picture. Ray tracing stays on.
 - Besides launch settings, the tuner can lower the game's own shadow and grass detail, where most of a frame
   goes on Apple GPUs.
-- **Resolution** goes from 720p to 1440p (2K) and 4K. The two largest use the game's Series X profile: about 14 and 9 rendered
-  FPS on an M3 Pro. **Texture detail** (Sake engine) sharpens roads, walls and clothes.
+- **Resolution** goes from 720p to 1440p (2K) and 4K. 2K draws the same pixels as 1080p and scales them further, for about
+  4 ms a frame on an M3 Pro. **Texture detail** and **Shadow brightness** (Sake engine) sharpen surfaces and lift dark areas.
 - Predictions start from typical values and move to your Mac's own results as sessions add up, also when several settings
   changed at once. After a tuning, the next session checks it: if it gained under 3%, Sake suggests undoing it.
 - **Apply** and **Undo** take one click, or turn on **Tune automatically after each session**.
