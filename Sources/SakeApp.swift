@@ -2390,8 +2390,6 @@ final class LauncherModel: ObservableObject {
         env["RAYS"] = rayTracing ? "1" : "0"
         if rayTracing { env["RAYS_PLUS"] = "1" }
         env["WINMAC_OUTPUT"] = "\(output.size.width)x\(output.size.height)"
-        // The engine's own default repeats pixels to fill the window, which looks blocky on a Retina display.
-        env["WINMAC_METAL_PRESENT_FILTER"] = "metalfx"
         // The window fills the screen at any output size (Sake Engine); the picture is scaled to it.
         env["WINMAC_WINDOW_FILL"] = "1"
         switch renderScale {
