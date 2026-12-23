@@ -316,7 +316,7 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # The frame generation set measured on a 24 GB M5 Pro (16 Dec 2026: hardware rays, FSR 4 Lite, 1920x1080, Balanced;
   # 27.5 fps rendered, three live switches of frame generation, no GPU error and no one-second stall). Spacing aims the
   # real frame at half the smoothed render interval from actual presentation times (it acts from 46 ms a frame). Project
-  # makes the in-between frame from motion and keeps the HUD: the bridge takes it on Apple family 10 GPUs only and
+  # makes the in-between frame from motion and keeps the HUD: the bridge takes it on Apple family 9 and 10 GPUs and
   # uses MetalFX interpolation elsewhere. Edge repairs depth and motion boundaries while projection falls back to
   # MetalFX in fast motion (it needs the guard above). 0 turns each off.
   # Spacing is on by default only on Apple family 10, where it was measured with projection. On an M4 Max (family 9,
@@ -415,9 +415,14 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   d WINMAC_METALFX_FG_EDGE 1
   # Generated frames made by one step that checks each motion against both rendered frames, in place of MetalFX and the
   # guards: far less tearing under the car, at poles and overhead wires, for 1.6 ms of GPU a frame against 3.3 of MetalFX.
-  # Played on Apple family 10 (M5 Pro) only, and it acts there only (it needs FG_PROJECT). Lane lines close behind the car
+  # Played on Apple family 10 (M5 Pro). Sake Engine takes it on family 9 too: on an M3 Pro, generated inputs outside the
+  # game, 1.3 ms at 1920x1080 and 1.9 at 2560x1440 against 2.6 and 4.3 of MetalFX. Lane lines close behind the car
   # can still break in daylight. 0 turns it off; swap changes over every 8 s, with a green dot while it is on.
   d WINMAC_METALFX_FG_SETTLE 1
+  # Sake Engine: top-level ray-tracing structures updated in place, and NaN tests on the bits (docs/tuning.md). Measured on
+  # Apple family 10 only: 0.8 ms of GPU a frame, and 0.5 to 0.7 by night. 0 turns each off; the shaders are translated again.
+  d WINMAC_METAL_RT_TOP_REFIT 12
+  d WINMAC_NAN_BITS 1
   # A block of title memory is guarded and opened under the lock of its 4 MiB stripe instead of one guard lock held across
   # calls into Wine (guard-lock waits 43.4 -> 10.7 ms a frame, 20.6 -> 22.0 fps). It changes every path that protects
   # title memory: a stale texture, a freeze or a crash in a write would be this, 0 to rule out.

@@ -717,7 +717,7 @@ static NTSTATUS init(void *p)
 #if WINMAC_HAVE_MFX_FG
             if (@available(macOS 26.0, *)) {
                 const char *opt = getenv("WINMAC_METALFX_FG_PROJECT");
-                fg_project_enabled = opt && !strcmp(opt, "1") && gpu_family == 1010;
+                fg_project_enabled = opt && !strcmp(opt, "1") && gpu_family >= 1009;
                 fg_ui_split_enabled = fg_ui_split_env(fg_project_enabled, getenv("WINMAC_METALFX_FG_UI_SPLIT"));
             }
 #endif
