@@ -210,13 +210,11 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # (frames over 100 ms from 140 to 18, 21.3 -> 25.2 fps; 0.4 to 1.7 GiB more stays wired). 0 turns it off.
   d WINMAC_METAL_RESIDENCY_DETACH 1
   fg_family=$("$(dirname "$0")/../../target/metal/gpu-family" 2> /dev/null) || fg_family=0
-  # Sake Engine: what the merge of WinMac 54821e1 turned on is off on Apple family 9 where a switch exists. Both sessions
-  # with it on an M3 Pro had GPU restarts (1.3.0 four in 7 minutes, 1.3.1 four in 12 and a crash after the last);
-  # none was logged up to 1.2.1. Which one it was is not known, nor whether it is a part of the merge without a switch.
-  # Off: WINMAC_METALFX_FG_PROJECT (settle with it), WINMAC_MTL4_ALIAS_VISIBILITY, 32 MiB buffer heaps,
-  # WINMAC_NATIVE_ATOMICS, WINMAC_METAL_RT_TOP_REFIT and WINMAC_NAN_BITS. Put back one a session.
+  # Sake Engine: the resource alias barriers are off on Apple family 9: they restart its GPU. On an M3 Pro (macOS 27.3,
+  # 23 Dec 2026, one save, hardware rays, 2560x1440) both runs with them had restarts within a minute or so and one ended at
+  # 2 fps; eight runs without them and 30 minutes of play had none. Without them a tree trunk's or a small prop's shadow
+  # can be missing for a frame. 256 MiB buffer heaps are kept there too: 32 is not measured on it.
   if [ "$fg_family" = 1009 ]; then
-    d WINMAC_METALFX_FG_PROJECT 0
     d WINMAC_MTL4_ALIAS_VISIBILITY 0
     if [ "${WINMAC_SET:-}" != 16gb ]; then d WINMAC_METAL_BUF_HEAP_MB 256; fi
   fi
@@ -425,8 +423,8 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   d WINMAC_METALFX_FG_EDGE 1
   # Generated frames made by one step that checks each motion against both rendered frames, in place of MetalFX and the
   # guards: far less tearing under the car, at poles and overhead wires, for 1.6 ms of GPU a frame against 3.3 of MetalFX.
-  # Played on Apple family 10 (M5 Pro). Needs projection, which Sake Engine leaves off on family 9 (above): on an M3 Pro, generated inputs outside the
-  # game, 1.3 ms at 1920x1080 and 1.9 at 2560x1440 against 2.6 and 4.3 of MetalFX. Lane lines close behind the car
+  # Played on Apple family 10 (M5 Pro). Sake Engine takes it on family 9 too: on an M3 Pro at 2560x1440,
+  # one save, two runs each, 62.3 to 59.0 ms of GPU a frame against MetalFX. Lane lines close behind the car
   # can still break in daylight. 0 turns it off; swap changes over every 8 s, with a green dot while it is on.
   d WINMAC_METALFX_FG_SETTLE 1
   # Sake Engine: top-level ray-tracing structures updated in place, and NaN tests on the bits (docs/tuning.md). Measured on
