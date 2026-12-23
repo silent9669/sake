@@ -287,6 +287,32 @@ static enum mtl4_probe_result mtl4_probe_queue_locked(
     return MTL4_PROBE_IGNORED;
 }
 
+// A slot whose command buffer never reported back stays taken for good: the ring gets new objects in its place, and the
+// old ones are kept, since the GPU may still hold them. Returns the slots exchanged, a bit each.
+static uint32_t mtl4_refresh_ring(
+    __strong id *allocs, __strong id *cbs, __strong dispatch_semaphore_t *sems, int n) API_AVAILABLE(macos(26.0))
+{
+    uint32_t exchanged = 0;
+    for (int i = 0; i < n; i++) {
+        if (dispatch_semaphore_wait(sems[i], DISPATCH_TIME_NOW) == 0) {
+            dispatch_semaphore_signal(sems[i]);
+            continue;
+        }
+        id<MTL4CommandAllocator> na = [device newCommandAllocator];
+        id<MTL4CommandBuffer> nc = [device newCommandBuffer];
+        if (!na || !nc) continue;
+        [mtl4_retired_queues addObjectsFromArray:@[allocs[i], cbs[i], sems[i]]];
+        allocs[i] = na;
+        cbs[i] = nc;
+        sems[i] = dispatch_semaphore_create(1);
+        exchanged |= 1u << i;
+    }
+    return exchanged;
+}
+
+// Set when a wait for a slot of the main ring ran out: its command buffers may never report back.
+static int mtl4_main_timed_out = 0;
+
 static int mtl4_replace_queue_locked(const char *reason, u64 at_serial, int fatal, int forced) API_AVAILABLE(macos(26.0))
 {
     if (!forced && mtl4_queue_replaces >= MTL4_MAX_QUEUE_REPLACES) {
@@ -321,6 +347,19 @@ static int mtl4_replace_queue_locked(const char *reason, u64 at_serial, int fata
         if (mtl4_retired_queues) [mtl4_retired_queues addObject:mtl4_queue];
     }
     mtl4_queue = new_q;
+    if (mtl4_main_timed_out) {
+        mtl4_main_timed_out = 0;
+        uint32_t exchanged = mtl4_refresh_ring(mtl4_alloc, mtl4_cb, mtl4_sem, MTL4_CMD_RING);
+        for (int i = 0; i < MTL4_CMD_RING; i++) {
+            if (!(exchanged & (1u << i)) || !mtl4_tlab_buf[i]) continue;
+            [mtl4_retired_queues addObject:mtl4_tlab_buf[i]];
+            mtl4_tlab_buf[i] = nil;
+            mtl4_tlab_ptr[i] = NULL;
+            mtl4_tlab_gpu[i] = 0;
+            mtl4_tlab_cap[i] = 0;
+        }
+        for (u64 v = atomic_load(&mtl4_comp_head) + 1; v <= last_serial; v++) mtl4_comp_mark(v);
+    }
     uint32_t new_gen = atomic_fetch_add_explicit(&mtl4_queue_gen, 1, memory_order_acq_rel) + 1;
     mtl4_fence = nf;
     mtl4_rfence = nrf;

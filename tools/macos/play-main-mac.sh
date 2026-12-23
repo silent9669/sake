@@ -328,8 +328,8 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # family 9 and later have, in place of locks in the shader. A thread at a held lock spins up to 4 million times: in a
   # crowd that was loading in, single GPU jobs of the hair raster took 130 to 450 ms (#366, #509, #512 look alike). The same saved
   # work 40,000 times on Apple family 10 (M5 Pro): locks 27 times over 50 ms, 362 at most; atomics never over 7, the
-  # same picture. Family 9 not measured; families 7 and 8 keep the locks. 0 turns it off.
-  if [ "${fg_family:-0}" -ge 1009 ] 2> /dev/null; then d WINMAC_NATIVE_ATOMICS 1; fi
+  # same picture. Families 7 and 8 keep the locks. Sake Engine keeps them on family 9 too: see WINMAC_NAN_BITS. 0 turns it off.
+  if [ "${fg_family:-0}" -ge 1010 ] 2> /dev/null; then d WINMAC_NATIVE_ATOMICS 1; fi
   # The translator's shorter 16-bit float roundings, the same bits as its default ones. Measured on Apple family 10
   # only (24 GB M5 Pro, 18 Dec 2026: hardware rays, FSR 4 Lite, 1920x1080, Balanced, frame generation off): GPU time
   # 30.4 -> 27.6 ms a frame standing still and 43.9 -> 41.2 ms looking at a crowd, no GPU error. On for every family
@@ -420,9 +420,13 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # can still break in daylight. 0 turns it off; swap changes over every 8 s, with a green dot while it is on.
   d WINMAC_METALFX_FG_SETTLE 1
   # Sake Engine: top-level ray-tracing structures updated in place, and NaN tests on the bits (docs/tuning.md). Measured on
-  # Apple family 10 only: 0.8 ms of GPU a frame, and 0.5 to 0.7 by night. 0 turns each off; the shaders are translated again.
-  d WINMAC_METAL_RT_TOP_REFIT 12
-  d WINMAC_NAN_BITS 1
+  # Apple family 10 only: 0.8 ms of GPU a frame, and 0.5 to 0.7 by night. Off on other families, as
+  # WINMAC_NATIVE_ATOMICS is: the first session with the three on an M3 Pro had four GPU stalls in 7 minutes, and 1.2.0 with
+  # the same picture settings none in as long. Which one it was is not known. A change translates the shaders again.
+  if [ "$fg_family" = 1010 ]; then
+    d WINMAC_METAL_RT_TOP_REFIT 12
+    d WINMAC_NAN_BITS 1
+  fi
   # A block of title memory is guarded and opened under the lock of its 4 MiB stripe instead of one guard lock held across
   # calls into Wine (guard-lock waits 43.4 -> 10.7 ms a frame, 20.6 -> 22.0 fps). It changes every path that protects
   # title memory: a stale texture, a freeze or a crash in a write would be this, 0 to rule out.

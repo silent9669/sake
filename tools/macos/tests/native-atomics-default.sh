@@ -1,5 +1,5 @@
 #!/bin/sh
-# 64-bit image atomics are Metal's own on Apple family 9 and later, and stay under locks on 7, 8 and an unknown GPU.
+# 64-bit image atomics are Metal's own on Apple family 10 and later, and stay under locks on 7 to 9 and an unknown GPU.
 # Captures the launcher defaults without running Wine, with a stand-in for the GPU probe.
 set -eu
 cd "$(dirname "$0")/../../.."
@@ -22,8 +22,8 @@ launch() {
     env -i PATH="$PATH" TEST_FAMILY="$family" WINMAC_GPU=metal RAYS=0 "$@" \
         sh "$dir/tools/macos/play-main-mac.sh" test.exe --console series-s
 }
-for family in 1007 1008 ''; do test "$(launch "$family")" = unset; done
-for family in 1009 1010 1011; do test "$(launch "$family")" = 1; done
+for family in 1007 1008 1009 ''; do test "$(launch "$family")" = unset; done
+for family in 1010 1011; do test "$(launch "$family")" = 1; done
 test "$(launch 1010 WINMAC_NATIVE_ATOMICS=0)" = 0
 test "$(launch 1008 WINMAC_NATIVE_ATOMICS=1)" = 1
 echo "native-atomics-default: ok"

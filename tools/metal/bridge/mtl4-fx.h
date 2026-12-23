@@ -643,6 +643,23 @@ static BOOL present_mtl4_body_impl(
     if (!mtl4_fx_is_ready || !mtl4_disp_queue) return NO;
     mtl4_check_queue_health_locked();
     mtl4_check_disp_queue_health_locked(&mtl4_disp_queue, &mtl4_disp_fence, &mtl4_disp_fence_armed, &mtl4_disp_done_val);
+    // The present ring serves both queues: slots a replaced queue never gave back are exchanged.
+    static uint32_t ring_gen = 2;
+    uint32_t gens = atomic_load(&mtl4_queue_gen) + atomic_load(&mtl4_disp_gen);
+    if (gens != ring_gen) {
+        ring_gen = gens;
+        uint32_t exchanged = mtl4_refresh_ring(mtl4_pres_alloc, mtl4_pres_cb, mtl4_pres_sem, MTL4_PRES_RING);
+        for (int i = 0; i < MTL4_PRES_RING; i++) {
+            if (!(exchanged & (1u << i))) continue;
+            id<MTLBuffer> nb = [device newBufferWithLength:MTL4_PRES_UBUF_BYTES
+                                                   options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+            if (!nb) continue;
+            [mtl4_retired_queues addObject:mtl4_pres_ubuf[i]];
+            mtl4_pres_ubuf[i] = nb;
+            make_resident(nb);
+        }
+        fg_need_reset = 1;
+    }
     if (atomic_load(&mtl4_gpu_halted)) {
         pthread_mutex_unlock(&submit_lock);
         a->width = target.width;

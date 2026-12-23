@@ -407,4 +407,99 @@ OBJC
 WINMAC_MTL4_GPU_TRAIL=1 "$TMP/gen_test"
 WINMAC_MTL4_GPU_TRAIL=0 "$TMP/gen_test"
 
+# 6. A GPU restart that loses the display queue's event must not stop the picture for good.
+{
+sed '/^#define WINMAC_HAVE_MTL4 1/,/^static id<MTLFence> fence;/!d' "$TMP/gen_test.m" | sed '1i\
+#import <Foundation/Foundation.h>\
+#import <Metal/Metal.h>\
+#include <assert.h>\
+#include <os/lock.h>\
+#include <stdatomic.h>\
+#include <stdlib.h>\
+typedef uint64_t u64;
+'
+sed -n '1,/^\/\/ --- TLAB bump allocator/p' "$ROOT/tools/metal/bridge/mtl4-cmd-state.h"
+cat <<'LOST'
+#endif
+int main(void) {
+    @autoreleasepool {
+        if (@available(macOS 26.0, *)) {
+            device = MTLCreateSystemDefaultDevice();
+            event = [device newSharedEvent];
+            mtl4_xev = [device newSharedEvent];
+            mtl4_queue = [device newMTL4CommandQueue];
+            mtl4_recovery_init();
+            residency = [device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:nil];
+            [residency addAllocation:mtl4_mark_buf];
+            [residency addAllocation:mtl4_probe_src];
+            [residency commit];
+            event.signaledValue = last_serial;
+
+            // Only the signal is lost: the slot comes back and nothing is replaced.
+            id<MTL4CommandQueue> dq = [device newMTL4CommandQueue];
+            id<MTL4CommandAllocator> alloc = [device newCommandAllocator];
+            id<MTL4CommandBuffer> cb = [device newCommandBuffer];
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            [cb beginCommandBufferWithAllocator:alloc];
+            [cb endCommandBuffer];
+            mtl4_xval = 2;
+            [dq waitForEvent:mtl4_xev value:1];
+            MTL4CommitOptions *opts = [MTL4CommitOptions new];
+            [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) { (void)fb; dispatch_semaphore_signal(sem); }];
+            [dq commit:&cb count:1 options:opts];
+            assert(mtl4_wait_sem(sem, "present_real") == 1);
+            assert(!atomic_load(&mtl4_gpu_halted) && mtl4_xev.signaledValue == 2);
+            assert(atomic_load(&mtl4_disp_recover_pending) == 0);
+
+            // A display queue that never answers is replaced, and its slot with it.
+            __strong id allocs[2] = {alloc, [device newCommandAllocator]};
+            __strong id cbs[2] = {cb, [device newCommandBuffer]};
+            __strong dispatch_semaphore_t sems[2] = {dispatch_semaphore_create(1), dispatch_semaphore_create(1)};
+            dispatch_semaphore_wait(sems[1], DISPATCH_TIME_NOW);
+            mtl4_xval = 4;
+            assert(mtl4_wait_sem(sems[1], "present_real") == 0);
+            assert(!atomic_load(&mtl4_gpu_halted));
+            __strong id slot = dq;
+            id<MTLFence> __strong df = [device newFence];
+            int armed = 1;
+            u64 done = 4;
+            mtl4_check_disp_queue_health_locked(&slot, &df, &armed, &done);
+            assert(slot != dq && atomic_load(&mtl4_disp_gen) == 2 && done == 0);
+            assert(mtl4_refresh_ring(allocs, cbs, sems, 2) == 2);
+            assert(allocs[0] == alloc && mtl4_wait_sem(sems[1], "present_real") == 1);
+            dispatch_semaphore_signal(sems[1]);
+
+            // A main queue that stands still is replaced with the slot it kept, and the title's work counts as done.
+            for (int i = 0; i < MTL4_CMD_RING; i++) {
+                mtl4_alloc[i] = [device newCommandAllocator];
+                mtl4_cb[i] = [device newCommandBuffer];
+                mtl4_sem[i] = dispatch_semaphore_create(1);
+            }
+            dispatch_semaphore_wait(mtl4_sem[3], DISPATCH_TIME_NOW);
+            last_serial = 103;
+            atomic_store(&mtl4_comp_head, 100);
+            mtl4_xev.signaledValue = mtl4_xval;
+            assert(mtl4_wait_sem(mtl4_sem[3], "submit_mtl4") == 0);
+            mtl4_check_queue_health_locked();
+            assert(atomic_load(&mtl4_queue_gen) == 2 && !atomic_load(&mtl4_gpu_halted));
+            assert(mtl4_safe_done_serial() == 103 && mtl4_wait_sem(mtl4_sem[3], "submit_mtl4") == 1);
+
+            // With recovery used up, the halt stays.
+            mtl4_disp_replaces = MTL4_MAX_QUEUE_REPLACES;
+            assert(mtl4_wait_sem(dispatch_semaphore_create(0), "present_real") == 0);
+            assert(atomic_load(&mtl4_gpu_halted));
+        }
+    }
+    return 0;
+}
+LOST
+} > "$TMP/lost_test.m"
+/usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -O2 -fobjc-arc -Werror=unguarded-availability-new \
+    -iquote "$ROOT/tools/metal/bridge" -framework Foundation -framework Metal \
+    -x objective-c "$TMP/lost_test.m" -o "$TMP/lost_test"
+WINMAC_MTL4_WAIT_SECS=6 "$TMP/lost_test" > "$TMP/lost.log" 2>&1 || { cat "$TMP/lost.log"; exit 1; }
+cat "$TMP/lost.log"
+grep -q 'replaced display queue #1 .*probe=ran' "$TMP/lost.log"
+grep -q 'replaced command queue #1 .*probe=ran' "$TMP/lost.log"
+
 echo "mtl4-cmd.sh: dual-arch build, WINMAC_HAVE_MTL4=0 check, live Metal 4 GPU smoke, and queue-recovery test passed"

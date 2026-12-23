@@ -288,7 +288,12 @@ static int mtl4_note_fault_gen(const char *where, u64 serial, uint32_t qgen, NSE
     long code = (long)err.code;
     long iogpu = mtl4_iogpu_err_code(err, 0);
     // Innocent victim of an earlier fault does not count toward halt budget.
-    if (iogpu == 5) return 0;
+    if (iogpu == 5) {
+        static _Atomic unsigned victims = 0;
+        unsigned n = atomic_fetch_add(&victims, 1);
+        if (n < 32) fprintf(stderr, "winmac_metal: mtl4 %s serial %llu lost to a GPU restart\n", where ?: "?", serial);
+        return 0;
+    }
 
     u64 logged = atomic_fetch_add(&mtl4_fault_logged, 1);
     int first = cur_gen > 1 && mtl4_gpu_trail_on() && mtl4_first_replacement_fault(is_disp, cur_gen);
@@ -350,20 +355,50 @@ static int mtl4_note_fault_gen(const char *where, u64 serial, uint32_t qgen, NSE
     return 0;
 }
 
+// Waits for a ring slot, with submit_lock held. A GPU restart can lose a queue's signal of mtl4_xev. The display queue and
+// the main one then wait for each other for good, and the picture stands still while the title runs on. So a wait that
+// runs out signals the event from the CPU first, which is enough when only the signal was lost, and has the stuck queue
+// replaced at the next frame otherwise. Submissions are halted only when recovery is off or used up.
 static int mtl4_wait_sem(dispatch_semaphore_t sem, const char *where)
 {
-    int limit_s = mtl4_wait_secs();
-    int waited = 0;
+    static u64 stuck_ev = 0;
+    int present = where && !strncmp(where, "present", 7);
+    int limit_s = present ? 6 : mtl4_wait_secs();
+    int waited = 0, idle = 0;
+    u64 xev_seen = mtl4_xev ? mtl4_xev.signaledValue : 0ull;
     while (waited < limit_s) {
         if (atomic_load(&mtl4_gpu_halted)) return 0;
-        int slice = (limit_s - waited < 5) ? (limit_s - waited) : 5;
-        dispatch_time_t dl = dispatch_time(DISPATCH_TIME_NOW, (int64_t)slice * NSEC_PER_SEC);
-        if (dispatch_semaphore_wait(sem, dl) == 0) return 1;
-        waited += slice;
+        if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0) return 1;
+        waited++;
+        // The main queue has finished everything and the event does not move: the signal is lost, no use in waiting on.
+        u64 xv = mtl4_xev ? mtl4_xev.signaledValue : 0ull;
+        idle = (event && event.signaledValue >= last_serial && xv == xev_seen && xv < mtl4_xval) ? idle + 1 : 0;
+        xev_seen = xv;
+        if (idle >= 2 && mtl4_queue_recovery_on()) break;
+    }
+
+    u64 ev = event ? event.signaledValue : 0ull;
+    u64 xv = mtl4_xev ? mtl4_xev.signaledValue : 0ull, xt = mtl4_xval;
+    // Main work that stood still since the last time the event was freed is hung by itself, not behind the display queue.
+    int main_hung = ev < last_serial && (xv >= xt || ev == stuck_ev);
+    unsigned replaced = main_hung ? mtl4_queue_replaces : mtl4_disp_replaces;
+    if (mtl4_queue_recovery_on() && mtl4_xev && replaced < MTL4_MAX_QUEUE_REPLACES) {
+        fprintf(stderr, "winmac_metal: mtl4 slot wait ran out (%ds) in %s, %s queue stuck: ev=%llu/%llu xev=%llu/%llu; recovering\n",
+                waited, where ?: "?", main_hung ? "main" : "display", ev, last_serial, xv, xt);
+        if (xt > xv) mtl4_xev.signaledValue = xt;
+        if (!main_hung) {
+            stuck_ev = ev;
+            if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0) return 1;
+            mtl4_arm_recover(&mtl4_disp_recover_pending, atomic_load(&mtl4_disp_gen), 2);
+        } else {
+            mtl4_main_timed_out = 1;
+            mtl4_arm_recover(&mtl4_recover_pending, atomic_load(&mtl4_queue_gen), 2);
+        }
+        return 0;
     }
     if (!atomic_exchange(&mtl4_gpu_halted, 1)) {
         fprintf(stderr, "winmac_metal: mtl4 semaphore timeout (%ds) in %s; halting submissions\n",
-                limit_s, where ?: "?");
+                waited, where ?: "?");
     }
     mtl4_wake_all_waiters();
     return 0;
