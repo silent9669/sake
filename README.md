@@ -10,7 +10,7 @@ play session into a report that shows what to change for more speed or a better 
 | Engine | What it is | How you get it |
 |---|---|---|
 | **WinMac** | The original [WinMac](https://github.com/sahib453/WinMac) release, with its own Metal backend | **Install WinMac** in Setup |
-| **Sake** | WinMac's fixes plus Sake's own: a sharper, brighter picture and graphics options inside the game | Not in the download yet: Setup shows it as missing |
+| **Sake** | WinMac's fixes plus Sake's own: a sharper, brighter picture and graphics options inside the game | **Install Sake** in Setup |
 | **VODKA** | The older [VODKA](https://github.com/mathiash98/vodka-macos) runtime on Apple's D3DMetal, with FSR 4 | **Fetch Dependencies**, then **Run Auto Setup** |
 
 ## Install
@@ -21,7 +21,7 @@ play session into a report that shows what to change for more speed or a better 
    **System Settings → Privacy & Security → Open Anyway**.
 3. Download Apple's [Game Porting Toolkit](https://developer.apple.com/games/game-porting-toolkit/) `.dmg`
    (4.0 beta 3 or newer, free Apple account) and leave it unopened in **Downloads**.
-4. In **Setup**, choose **WinMac** and click **Install WinMac**. It takes about an hour and 15 GB the first time.
+4. In **Setup**, choose **Sake** and click **Install Sake** (or **WinMac** and **Install WinMac**). It takes about an hour and 15 GB the first time.
 5. Choose your own unpacked game folder, then **Play**. The first start builds every graphics pipeline (about
    5 minutes), so they do not stutter later.
 
@@ -77,8 +77,8 @@ The GPU is the limit in all of them.
 ## Updates
 
 - **Sake** checks GitHub Releases, and verifies the SHA-256 and code signature before installing.
-- **Update Sake** in Setup also merges the newest WinMac release into the Sake engine. If that clashes or does not build,
-  the engine stays as it was.
+- **Update Sake** in Setup also updates the Sake engine from this repository's `sake-engine` branch. If the new one does
+  not build, the engine goes back to the one you had.
 - **Update WinMac** updates the WinMac engine on its own.
 
 ## Requirements

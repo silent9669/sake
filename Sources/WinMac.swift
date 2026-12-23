@@ -30,6 +30,8 @@ enum Engine: String, CaseIterable, Identifiable {
 /// A WinMac checkout (release ZIP or git) that its own setup.sh has built.
 struct WinMac {
     static let releaseAPI = "https://api.github.com/repos/sahib453/WinMac/releases/latest"
+    /// Sake Engine is the branch `sake-engine` here.
+    static let sakeRepository = "https://github.com/silent9669/sake.git"
     static let saves = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/WinMac/Saves")
 

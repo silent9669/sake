@@ -2576,21 +2576,49 @@ final class LauncherModel: ObservableObject {
         }
     }
 
-    /// Setup's Update Sake: a new Sake app if there is one, else the newest WinMac fixes for the engine.
+    /// Setup's Update Sake: a new Sake app if there is one, else the newest Sake Engine.
     func updateSake() {
         if updateAvailable != nil { return installUpdate() }
         checkForUpdates(silent: true)
         updateSakeEngine()
     }
 
-    /// Merges the newest WinMac release under Sake's engine changes and builds it (`tools/macos/sake-update.sh`, which
-    /// leaves the engine as it was if the release clashes or does not build).
+    /// Installs Sake Engine from its branch of Sake's repository, or brings it up to that branch, and builds it. An
+    /// update that does not build goes back to the engine there was.
     func updateSakeEngine() {
         guard !isBusy, !isRunning else { return }
+        let script = """
+        set -e
+        ROOT="$1"; READY="$2"; REPO="\(WinMac.sakeRepository)"; BRANCH=sake-engine
+        if [ ! -d "$ROOT/.git" ]; then
+            echo "Downloading Sake Engine..."
+            git clone -q --single-branch -b "$BRANCH" "$REPO" "$ROOT"
+            cd "$ROOT"
+            exec ./setup.sh
+        fi
+        cd "$ROOT"
+        [ -z "$(git status --porcelain)" ] || { echo "The engine has changes that are not committed. Commit them first."; exit 1; }
+        BEFORE=$(git rev-parse HEAD)
+        git fetch -q "$REPO" "$BRANCH"
+        if git merge-base --is-ancestor FETCH_HEAD HEAD; then
+            [ "$READY" = 0 ] || { echo "Sake Engine $(cat sake-engine-version.txt) is the newest."; exit 0; }
+        else
+            git merge -q --ff-only FETCH_HEAD || { echo "The engine has commits of its own, so it was left as it is."; exit 1; }
+        fi
+        echo "Building Sake Engine $(cat sake-engine-version.txt)..."
+        ./setup.sh && exit 0
+        [ "$BEFORE" != "$(git rev-parse HEAD)" ] || exit 1
+        echo "It did not build. Going back to the engine you had..."
+        git reset -q --hard "$BEFORE"
+        ./setup.sh || true
+        exit 1
+        """
         var env = winmacEnvironment
         env["WINEDEBUG"] = "-all"
-        run(executable: winmac.root.appendingPathComponent("tools/macos/sake-update.sh"), arguments: [], environment: env,
-            label: "Update Sake engine", directory: winmac.root) { [weak self] status in
+        env["WINMAC_SKIP_LAUNCHER_BUILD"] = "1"
+        if !winmac.installed { appendLog("Install Sake: download, then build (about an hour the first time).") }
+        run(executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script, "sh", winmac.root.path, winmac.ready ? "1" : "0"],
+            environment: env, label: "Update Sake engine", directory: FileManager.default.homeDirectoryForCurrentUser) { [weak self] status in
             self?.refreshStatusSilently()
             self?.engineUpdateResult = status == 0 ? "Up to date" : "Not updated, see Log"
             if status != 0 { self?.appendLog("The Sake engine was not updated. The reason is above.") }
@@ -3391,9 +3419,13 @@ struct SetupView: View {
                     Button("Fetch Dependencies", systemImage: "arrow.down.circle") { model.fetchDependencies() }
                     Button("Run Probe", systemImage: "waveform.path.ecg") { model.runProbe() }
                 case .sake:
-                    Button(model.updateAvailable.map { "Update Sake to \($0)" } ?? "Update Sake", systemImage: "arrow.down.circle") { model.updateSake() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!model.winmac.installed)
+                    if model.winmac.installed {
+                        Button(model.updateAvailable.map { "Update Sake to \($0)" } ?? "Update Sake", systemImage: "arrow.down.circle") { model.updateSake() }
+                            .buttonStyle(.borderedProminent)
+                    } else {
+                        Button("Install Sake", systemImage: "arrow.down.circle") { model.updateSakeEngine() }
+                            .buttonStyle(.borderedProminent)
+                    }
                 }
                 Spacer()
                 Button("Refresh", systemImage: "arrow.clockwise") {
