@@ -32,6 +32,20 @@ struct MachineInfo {
     var gpuLabel: String { gpuCores > 0 ? "\(gpuCores)-core GPU" : "GPU" }
     var cpuLabel: String { "\(performanceCores)P + \(efficiencyCores)E CPU" }
 
+    /// Memory in use across the Mac (active, wired and compressed pages), in GB.
+    static func memoryInUseGB() -> Double {
+        var stats = vm_statistics64()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &stats) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return 0 }
+        let pages = Double(stats.active_count) + Double(stats.wire_count) + Double(stats.compressor_page_count)
+        return pages * Double(vm_kernel_page_size) / 1_073_741_824
+    }
+
     private static func sysctlString(_ name: String) -> String? {
         var size = 0
         guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return nil }

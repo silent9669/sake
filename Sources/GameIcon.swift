@@ -21,6 +21,13 @@ enum GameIcon {
         return nil
     }
 
+    /// The splash picture named in the game folder's MicrosoftGame.config.
+    static func splash(for exe: URL) -> URL? {
+        guard let value = config(exe, "SplashScreenImage") else { return nil }
+        let url = exe.deletingLastPathComponent().appendingPathComponent(value)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
     /// The game's name as its MicrosoftGame.config gives it, for the window title.
     static func displayName(for exe: URL) -> String? {
         guard let name = config(exe, "DefaultDisplayName") else { return nil }
