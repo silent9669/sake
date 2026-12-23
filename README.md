@@ -36,7 +36,7 @@ These work with the Sake and WinMac engines unless noted.
 - **Resolution**: 720p, 936p, 1080p, 2K and 4K. Above 1080p the game draws the same pixels and MetalFX scales them further,
   so 2K took only about 4 ms more a frame than 1080p on an M3 Pro.
 - **Render scale**: Performance, Balanced or Quality.
-- **Window scaling**: MetalFX fits the picture to a Retina window instead of repeating pixels.
+- **Window scaling**: a sharp bicubic fits the picture to a Retina window on M1 to M4, MetalFX on M5. F10 changes it.
 - **Texture detail** (Sake engine): sharper roads, walls and clothes.
 - **Shadow brightness** (Sake engine): lifts dark areas and leaves the sun and sky alone. It changes while you play.
 - **Ray tracing**, draw distance, crowds, traffic, and switches for motion blur, vignette and other effects.
